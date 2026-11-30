@@ -143,6 +143,18 @@ static int indirect_restrict_pointer_update_is_visible(void)
     return *selected != 29 || first != 13;
 }
 
+static int cfg_join_memory_value_selects_predecessor(int choose_first)
+{
+    U32* value = (U32*)malloc(sizeof(*value));
+    U32 observed;
+    if (!value) return 1;
+    if (choose_first) *value = 0x10203040u;
+    else *value = 0x50607080u;
+    observed = *value;
+    free(value);
+    return observed != (choose_first ? 0x10203040u : 0x50607080u);
+}
+
 static int restrict_parameters_remain_disjoint(void)
 {
     int first = 0;
@@ -167,5 +179,7 @@ int main(void)
         aggregate_copy_preserves_member_values() |
         union_character_representation_is_visible() |
         indirect_restrict_pointer_update_is_visible() |
+        cfg_join_memory_value_selects_predecessor(0) |
+        cfg_join_memory_value_selects_predecessor(1) |
         restrict_parameters_remain_disjoint();
 }

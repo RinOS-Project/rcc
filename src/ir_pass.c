@@ -4145,6 +4145,217 @@ static void ir_pass_common_block(RccIrCseContext* context,
     context->block_load_count = saved_load_count;
 }
 
+static RccIrValue ir_pass_cse_resolve_extended_value(
+    const RccIrCseContext* context, RccIrValue value) {
+    if (!context || value >= context->function->value_count) {
+        return RCC_IR_VALUE_NONE;
+    }
+    if (value >= context->replacement_count) return value;
+    return ir_pass_resolve(
+        context->replacements, context->replacement_count, value);
+}
+
+static bool ir_pass_cse_join_predecessor_store_value(
+    const RccIrCseContext* context, size_t predecessor_index,
+    const RccIrInstruction* load,
+    const RccIrCseMemoryLocation* load_location, uint64_t load_bytes,
+    RccIrValue* value_out) {
+    RccIrValue stored_value = RCC_IR_VALUE_NONE;
+    if (!context || !load || !load_location || !value_out) return false;
+    for (RccIrInstruction* instruction =
+             context->blocks[predecessor_index]->first;
+         instruction; instruction = instruction->next) {
+        bool matching_store = false;
+        if (instruction->opcode == RCC_IR_STORE &&
+            instruction->operand_count == 2u &&
+            !instruction->volatile_access &&
+            !instruction->union_member_access &&
+            !load->union_member_access &&
+            ir_pass_cse_store_load_types_compatible(
+                context, load, instruction)) {
+            RccIrCseMemoryLocation store_location;
+            uint64_t store_bytes = ir_pass_cse_memory_access_bytes(
+                context, instruction, false);
+            RccIrValue value = ir_pass_cse_resolve_extended_value(
+                context, instruction->operands[0]);
+            matching_store = store_bytes == load_bytes &&
+                value < context->function->value_count &&
+                rcc_ir_type_equal(
+                    context->function->value_types[value], load->type) &&
+                ir_pass_cse_memory_location(
+                    context, instruction->operands[1], 0u,
+                    &store_location) &&
+                store_location.valid && store_location.byte_offset_known &&
+                ir_pass_value_is_unique_object(
+                    context, store_location.object) &&
+                store_location.object == load_location->object &&
+                store_location.byte_offset == load_location->byte_offset;
+            if (matching_store) stored_value = value;
+        }
+        if (!matching_store &&
+            ir_pass_cse_instruction_clobbers_memory_range(
+                context, instruction, load_location->object,
+                load_location->byte_offset, load_bytes)) {
+            stored_value = RCC_IR_VALUE_NONE;
+        }
+    }
+    if (stored_value == RCC_IR_VALUE_NONE) return false;
+    *value_out = stored_value;
+    return true;
+}
+
+static void ir_pass_cse_replace_all_uses(
+    RccIrFunction* function, RccIrValue old_value,
+    RccIrValue replacement) {
+    if (!function || old_value == RCC_IR_VALUE_NONE ||
+        replacement == RCC_IR_VALUE_NONE) {
+        return;
+    }
+    for (RccIrBlock* block = function->first_block; block;
+         block = block->next) {
+        for (RccIrInstruction* instruction = block->first;
+             instruction; instruction = instruction->next) {
+            for (size_t operand = 0u;
+                 operand < instruction->operand_count; ++operand) {
+                if (instruction->operands[operand] == old_value) {
+                    instruction->operands[operand] = replacement;
+                }
+            }
+            if (instruction->callee_value == old_value) {
+                instruction->callee_value = replacement;
+            }
+        }
+    }
+}
+
+static bool ir_pass_cse_forward_join_loads(
+    RccIrCseContext* context) {
+    if (!context || !context->blocks || !context->predecessors ||
+        context->has_union_memory_access || g_opts.cxx_mode) {
+        return true;
+    }
+    for (size_t block_index = 0u;
+         block_index < context->block_count; ++block_index) {
+        size_t predecessor_count = 0u;
+        for (size_t predecessor = 0u;
+             predecessor < context->block_count; ++predecessor) {
+            if (context->predecessors[
+                    block_index * context->block_count + predecessor]) {
+                ++predecessor_count;
+            }
+        }
+        if (predecessor_count < 2u) continue;
+        for (RccIrInstruction* load = context->blocks[block_index]->first;
+             load;) {
+            RccIrInstruction* next = load->next;
+            RccIrCseMemoryLocation load_location;
+            RccIrValue* incoming_values = NULL;
+            uint64_t load_bytes;
+            size_t incoming_count = 0u;
+            bool valid = true;
+            bool all_same = true;
+            RccIrValue first_value = RCC_IR_VALUE_NONE;
+            if (load->opcode != RCC_IR_LOAD || load->volatile_access ||
+                load->union_member_access || !load->source_access_type ||
+                load->source_access_type->is_volatile ||
+                load->source_access_type->is_atomic ||
+                load->operand_count != 1u ||
+                !ir_pass_cse_memory_location(
+                    context, load->operands[0], 0u, &load_location) ||
+                !load_location.valid || !load_location.byte_offset_known ||
+                !ir_pass_value_is_unique_object(
+                    context, load_location.object) ||
+                (load_bytes = ir_pass_cse_memory_access_bytes(
+                     context, load, true)) == 0u ||
+                load_bytes > UINT64_MAX - load_location.byte_offset ||
+                (context->allocation_size_known[load_location.object] &&
+                 (load_location.byte_offset >
+                      context->allocation_sizes[load_location.object] ||
+                  load_bytes > context->allocation_sizes[
+                      load_location.object] - load_location.byte_offset))) {
+                load = next;
+                continue;
+            }
+            for (RccIrInstruction* before = context->blocks[block_index]->first;
+                 before && before != load; before = before->next) {
+                if (ir_pass_cse_instruction_clobbers_memory_range(
+                        context, before, load_location.object,
+                        load_location.byte_offset, load_bytes)) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid || predecessor_count >
+                    SIZE_MAX / sizeof(*incoming_values)) {
+                load = next;
+                continue;
+            }
+            incoming_values = rcc_alloc(
+                predecessor_count * sizeof(*incoming_values));
+            if (!incoming_values) return false;
+            for (size_t predecessor = 0u;
+                 predecessor < context->block_count; ++predecessor) {
+                RccIrValue incoming;
+                if (!context->predecessors[
+                        block_index * context->block_count + predecessor]) {
+                    continue;
+                }
+                if (!ir_pass_cse_join_predecessor_store_value(
+                        context, predecessor, load, &load_location,
+                        load_bytes, &incoming)) {
+                    valid = false;
+                    break;
+                }
+                incoming_values[incoming_count++] = incoming;
+                if (first_value == RCC_IR_VALUE_NONE) first_value = incoming;
+                else if (first_value != incoming) all_same = false;
+            }
+            if (!valid || incoming_count != predecessor_count) {
+                rcc_free(incoming_values);
+                load = next;
+                continue;
+            }
+            if (all_same) {
+                ir_pass_cse_replace_all_uses(
+                    context->function, load->result, first_value);
+            } else {
+                RccIrInstruction* phi = ir_pass_insert_phi(
+                    context->blocks[block_index], load->type,
+                    context->predecessors, context->block_count);
+                size_t value_index = 0u;
+                if (!phi) {
+                    rcc_free(incoming_values);
+                    return false;
+                }
+                for (size_t predecessor = 0u;
+                     predecessor < context->block_count; ++predecessor) {
+                    if (!context->predecessors[
+                            block_index * context->block_count + predecessor]) {
+                        continue;
+                    }
+                    for (size_t operand = 0u;
+                         operand < phi->target_count; ++operand) {
+                        if (phi->targets[operand] == predecessor) {
+                            phi->operands[operand] =
+                                incoming_values[value_index];
+                            break;
+                        }
+                    }
+                    ++value_index;
+                }
+                ir_pass_cse_replace_all_uses(
+                    context->function, load->result, phi->result);
+            }
+            rcc_free(incoming_values);
+            ir_pass_unlink_instruction(load);
+            ++context->stats->commoned_instructions;
+            ++context->stats->removed_instructions;
+            load = next;
+        }
+    }
+    return true;
+}
+
 static bool ir_pass_common_subexpressions(
     RccIrFunction* function, RccIrSimplifyStats* stats,
     char* error, size_t error_size) {
@@ -4308,6 +4519,11 @@ static bool ir_pass_common_subexpressions(
     }
     ir_pass_common_block(&context, 0u);
     if (context.failed) goto cleanup;
+    if (!ir_pass_cse_forward_join_loads(&context)) {
+        ir_pass_error(error, error_size,
+                      "SSA GVN could not forward memory loads at joins");
+        goto cleanup;
+    }
     if (!ir_pass_compact_values(
             function, context.replacements, context.replacement_count,
             error, error_size)) {
