@@ -1,8 +1,25 @@
 #include "ir_pass.h"
+#include "ast.h"
 
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+
+/* The IR-only executable links the production C effective-alias relation
+ * from ast.c without constructing the parser or its module state. */
+bool rcc_parser_is_cxx_mode(void) { return false; }
+bool rcc_parser_cxx_standard_at_least(int standard)
+{
+    (void)standard;
+    return false;
+}
+bool rcc_parser_module_reachable_lookup_enabled(void) { return false; }
+bool rcc_parser_module_reachable_current_record_private(void) { return false; }
+
+static size_t count_opcode(const RccIrFunction* function,
+                           RccIrOpcode opcode);
+static void assert_returned_constant(const RccIrFunction* function,
+                                     uint64_t expected);
 
 static RccIrValue append_const(RccIrBlock* block, RccIrType type,
                                uint64_t value)
@@ -95,6 +112,420 @@ static void append_return(RccIrBlock* block, RccIrValue value)
                          &value, 1u, NULL, 0u) != NULL);
 }
 
+static void verify_c_effective_alias_compatibility(void)
+{
+    Type integer = {0};
+    Type character = {0};
+    Type floating = {0};
+    Type aggregate = {0};
+    TypeField member = {0};
+    Type may_alias = {0};
+
+    integer.kind = TYPE_INT;
+    integer.size = 4;
+    integer.align = 4;
+    character.kind = TYPE_CHAR;
+    character.size = 1;
+    character.align = 1;
+    floating.kind = TYPE_FLOAT;
+    floating.size = 4;
+    floating.align = 4;
+    member.type = &integer;
+    aggregate.kind = TYPE_STRUCT;
+    aggregate.size = 4;
+    aggregate.align = 4;
+    aggregate.fields = &member;
+    may_alias = floating;
+    may_alias.may_alias = true;
+
+    assert(type_c_effective_alias_compatible(&integer, &integer));
+    assert(type_c_effective_alias_compatible(&character, &floating));
+    assert(type_c_effective_alias_compatible(&aggregate, &integer));
+    assert(type_c_effective_alias_compatible(&may_alias, &integer));
+    assert(!type_c_effective_alias_compatible(&integer, &floating));
+    assert(!type_c_effective_alias_compatible(&aggregate, &floating));
+}
+
+static void verify_dominator_memory_facts_reach_single_predecessor(void)
+{
+    static Type integer = {
+        .kind = TYPE_INT,
+        .size = 4,
+        .align = 4,
+    };
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrModule* module = rcc_ir_module_create();
+    RccIrFunction* function = rcc_ir_function_add(
+        module, "dominator_memory_fact", i32, NULL, 0u);
+    RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrBlock* continuation = rcc_ir_block_add(function, "continuation");
+    RccIrValue size = append_const(entry, i32, 4u);
+    RccIrInstruction* allocation = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrValue stored = append_const(entry, i32, 0x13579bdfu);
+    RccIrInstruction* store;
+    RccIrInstruction* load;
+    RccIrOptimizationStats stats;
+    size_t load_count = 0u;
+    RccIrBlock* block;
+    char error[256];
+
+    assert(allocation != NULL);
+    rcc_ir_set_callee(allocation, "malloc");
+    store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){stored, allocation->result}, 2u, NULL, 0u);
+    assert(store != NULL);
+    store->source_access_type = &integer;
+    append_branch(entry, continuation->id);
+
+    load = rcc_ir_append(
+        continuation, RCC_IR_LOAD, i32, &allocation->result,
+        1u, NULL, 0u);
+    assert(load != NULL);
+    load->source_access_type = &integer;
+    append_return(continuation, load->result);
+
+    assert(rcc_ir_optimize_function(
+        function, 2u, &stats, error, sizeof(error)));
+    assert(error[0] == '\0');
+    (void)load;
+    for (block = function->first_block; block; block = block->next) {
+        RccIrInstruction* instruction;
+        for (instruction = block->first; instruction;
+             instruction = instruction->next) {
+            if (instruction->opcode == RCC_IR_LOAD) ++load_count;
+        }
+    }
+    assert(load_count == 0u);
+    assert_returned_constant(function, 0x13579bdfu);
+    assert(rcc_ir_verify_function(function, error, sizeof(error)));
+    rcc_ir_module_destroy(module);
+}
+
+static void verify_unknown_size_realloc_preserves_defined_prefix(void)
+{
+    static Type integer = {
+        .kind = TYPE_INT,
+        .size = 4,
+        .align = 4,
+    };
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrType parameter_types[] = {i32};
+    RccIrValue size;
+    RccIrValue stored;
+    RccIrValue realloc_operands[2];
+    RccIrModule* module = rcc_ir_module_create();
+    RccIrFunction* function = rcc_ir_function_add(
+        module, "unknown_size_realloc_prefix", i32,
+        parameter_types, 1u);
+    RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrInstruction* allocation;
+    RccIrInstruction* store;
+    RccIrInstruction* realloc_call;
+    RccIrInstruction* load;
+    RccIrOptimizationStats stats;
+    size_t load_count = 0u;
+    char error[256];
+
+    size = append_const(entry, i32, 4u);
+    allocation = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    assert(allocation != NULL);
+    rcc_ir_set_callee(allocation, "malloc");
+    stored = append_const(entry, i32, 0x2468ace0u);
+    store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){stored, allocation->result}, 2u, NULL, 0u);
+    assert(store != NULL);
+    store->source_access_type = &integer;
+
+    realloc_operands[0] = allocation->result;
+    realloc_operands[1] = function->parameters[0];
+    realloc_call = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, realloc_operands, 2u, NULL, 0u);
+    assert(realloc_call != NULL);
+    rcc_ir_set_callee(realloc_call, "realloc");
+    load = rcc_ir_append(
+        entry, RCC_IR_LOAD, i32, &realloc_call->result, 1u, NULL, 0u);
+    assert(load != NULL);
+    load->source_access_type = &integer;
+    append_return(entry, load->result);
+
+    assert(rcc_ir_optimize_function(
+        function, 2u, &stats, error, sizeof(error)));
+    assert(error[0] == '\0');
+    for (RccIrInstruction* instruction = entry->first; instruction;
+         instruction = instruction->next) {
+        if (instruction->opcode == RCC_IR_LOAD) ++load_count;
+    }
+    assert(load_count == 0u);
+    assert_returned_constant(function, 0x2468ace0u);
+    assert(rcc_ir_verify_function(function, error, sizeof(error)));
+    rcc_ir_module_destroy(module);
+}
+
+static void verify_character_representation_load_from_allocated_storage(void)
+{
+    static Type integer = {
+        .kind = TYPE_INT,
+        .size = 4,
+        .align = 4,
+    };
+    static Type character = {
+        .kind = TYPE_CHAR,
+        .size = 1,
+        .align = 1,
+    };
+    RccIrType i8 = rcc_ir_type_integer(8u);
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrModule* module = rcc_ir_module_create();
+    RccIrFunction* function = rcc_ir_function_add(
+        module, "allocated_character_representation", i8, NULL, 0u);
+    RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrValue size = append_const(entry, i32, 4u);
+    RccIrInstruction* allocation = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrValue stored = append_const(entry, i32, 0x13579bdfu);
+    RccIrInstruction* store;
+    RccIrInstruction* load;
+    RccIrOptimizationStats stats;
+    char error[256];
+
+    assert(allocation != NULL);
+    rcc_ir_set_callee(allocation, "malloc");
+    store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){stored, allocation->result}, 2u, NULL, 0u);
+    assert(store != NULL);
+    store->source_access_type = &integer;
+    (void)append_const(entry, i8, 0xdfu);
+    load = rcc_ir_append(
+        entry, RCC_IR_LOAD, i8, &allocation->result, 1u, NULL, 0u);
+    assert(load != NULL);
+    load->source_access_type = &character;
+    append_return(entry, load->result);
+
+    assert(rcc_ir_optimize_function(
+        function, 2u, &stats, error, sizeof(error)));
+    assert(error[0] == '\0');
+    assert(count_opcode(function, RCC_IR_LOAD) == 0u);
+    assert_returned_constant(function, 0xdfu);
+    assert(rcc_ir_verify_function(function, error, sizeof(error)));
+    rcc_ir_module_destroy(module);
+}
+
+static void verify_partial_memcpy_character_representation(void)
+{
+    static Type integer = {
+        .kind = TYPE_INT,
+        .size = 4,
+        .align = 4,
+    };
+    static Type character = {
+        .kind = TYPE_CHAR,
+        .size = 1,
+        .align = 1,
+    };
+    RccIrType i8 = rcc_ir_type_integer(8u);
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrModule* module = rcc_ir_module_create();
+    RccIrFunction* function = rcc_ir_function_add(
+        module, "partial_memcpy_character_representation", i8,
+        NULL, 0u);
+    RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrValue size = append_const(entry, i32, 4u);
+    RccIrInstruction* source = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrInstruction* destination = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrValue source_value = append_const(entry, i32, 0x12345678u);
+    RccIrInstruction* source_store;
+    RccIrInstruction* destination_store;
+    RccIrValue one = append_const(entry, i32, 1u);
+    RccIrValue two = append_const(entry, i32, 2u);
+    RccIrInstruction* source_byte;
+    RccIrInstruction* destination_byte;
+    RccIrValue copy_length = append_const(entry, i32, 1u);
+    RccIrValue copy_operands[3];
+    RccIrInstruction* copy;
+    RccIrInstruction* load;
+    RccIrOptimizationStats stats;
+    char error[256];
+
+    assert(source != NULL && destination != NULL);
+    rcc_ir_set_callee(source, "malloc");
+    rcc_ir_set_callee(destination, "malloc");
+    source_store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){source_value, source->result}, 2u, NULL, 0u);
+    destination_store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){source_value, destination->result}, 2u, NULL, 0u);
+    assert(source_store != NULL && destination_store != NULL);
+    source_store->source_access_type = &integer;
+    destination_store->source_access_type = &integer;
+
+    source_byte = rcc_ir_append(
+        entry, RCC_IR_GEP, pointer,
+        (RccIrValue[]){source->result, two}, 2u, NULL, 0u);
+    destination_byte = rcc_ir_append(
+        entry, RCC_IR_GEP, pointer,
+        (RccIrValue[]){destination->result, one}, 2u, NULL, 0u);
+    assert(source_byte != NULL && destination_byte != NULL);
+    rcc_ir_set_immediate(source_byte, 1u);
+    rcc_ir_set_immediate(destination_byte, 1u);
+    copy_operands[0] = destination_byte->result;
+    copy_operands[1] = source_byte->result;
+    copy_operands[2] = copy_length;
+    copy = rcc_ir_append(
+        entry, RCC_IR_CALL, rcc_ir_type_void(),
+        copy_operands, 3u, NULL, 0u);
+    assert(copy != NULL);
+    rcc_ir_set_callee(copy, "memcpy");
+    (void)append_const(entry, i8, 0x34u);
+    load = rcc_ir_append(
+        entry, RCC_IR_LOAD, i8, &destination_byte->result, 1u, NULL, 0u);
+    assert(load != NULL);
+    load->source_access_type = &character;
+    append_return(entry, load->result);
+
+    assert(rcc_ir_optimize_function(
+        function, 2u, &stats, error, sizeof(error)));
+    assert(error[0] == '\0');
+    assert(count_opcode(function, RCC_IR_LOAD) == 0u);
+    assert_returned_constant(function, 0x34u);
+    assert(rcc_ir_verify_function(function, error, sizeof(error)));
+    rcc_ir_module_destroy(module);
+}
+
+static void verify_unknown_size_memcpy_preserves_other_objects(void)
+{
+    static Type integer = {
+        .kind = TYPE_INT,
+        .size = 4,
+        .align = 4,
+    };
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrType parameter_types[] = {pointer, i32};
+    RccIrModule* module = rcc_ir_module_create();
+    RccIrFunction* function = rcc_ir_function_add(
+        module, "unknown_size_memcpy_disjoint_object", i32,
+        parameter_types, 2u);
+    RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrValue size = append_const(entry, i32, 4u);
+    RccIrInstruction* destination = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrInstruction* unrelated = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrValue stored = append_const(entry, i32, 0x31415926u);
+    RccIrInstruction* store;
+    RccIrValue copy_operands[3];
+    RccIrInstruction* copy;
+    RccIrInstruction* load;
+    RccIrOptimizationStats stats;
+    char error[256];
+
+    assert(destination != NULL && unrelated != NULL);
+    rcc_ir_set_callee(destination, "malloc");
+    rcc_ir_set_callee(unrelated, "malloc");
+    store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){stored, unrelated->result}, 2u, NULL, 0u);
+    assert(store != NULL);
+    store->source_access_type = &integer;
+    copy_operands[0] = destination->result;
+    copy_operands[1] = function->parameters[0];
+    copy_operands[2] = function->parameters[1];
+    copy = rcc_ir_append(
+        entry, RCC_IR_CALL, rcc_ir_type_void(),
+        copy_operands, 3u, NULL, 0u);
+    assert(copy != NULL);
+    rcc_ir_set_callee(copy, "memcpy");
+    load = rcc_ir_append(
+        entry, RCC_IR_LOAD, i32, &unrelated->result, 1u, NULL, 0u);
+    assert(load != NULL);
+    load->source_access_type = &integer;
+    append_return(entry, load->result);
+
+    assert(rcc_ir_optimize_function(
+        function, 2u, &stats, error, sizeof(error)));
+    assert(error[0] == '\0');
+    assert(count_opcode(function, RCC_IR_LOAD) == 0u);
+    assert_returned_constant(function, 0x31415926u);
+    assert(rcc_ir_verify_function(function, error, sizeof(error)));
+    rcc_ir_module_destroy(module);
+}
+
+static void verify_character_write_invalidates_overlapping_typed_load(void)
+{
+    static Type integer = {
+        .kind = TYPE_INT,
+        .size = 4,
+        .align = 4,
+    };
+    static Type character = {
+        .kind = TYPE_CHAR,
+        .size = 1,
+        .align = 1,
+    };
+    RccIrType i8 = rcc_ir_type_integer(8u);
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrModule* module = rcc_ir_module_create();
+    RccIrFunction* function = rcc_ir_function_add(
+        module, "character_write_invalidates_integer", i32, NULL, 0u);
+    RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrValue size = append_const(entry, i32, 4u);
+    RccIrInstruction* allocation = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrValue original = append_const(entry, i32, 0x12345678u);
+    RccIrInstruction* integer_store;
+    RccIrValue byte_offset = append_const(entry, i32, 1u);
+    RccIrInstruction* byte_address;
+    RccIrValue replacement = append_const(entry, i8, 0xabu);
+    RccIrInstruction* character_store;
+    RccIrInstruction* load;
+    RccIrOptimizationStats stats;
+    char error[256];
+
+    assert(allocation != NULL);
+    rcc_ir_set_callee(allocation, "malloc");
+    integer_store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){original, allocation->result}, 2u, NULL, 0u);
+    assert(integer_store != NULL);
+    integer_store->source_access_type = &integer;
+    byte_address = rcc_ir_append(
+        entry, RCC_IR_GEP, pointer,
+        (RccIrValue[]){allocation->result, byte_offset}, 2u, NULL, 0u);
+    assert(byte_address != NULL);
+    rcc_ir_set_immediate(byte_address, 1u);
+    character_store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){replacement, byte_address->result}, 2u,
+        NULL, 0u);
+    assert(character_store != NULL);
+    character_store->source_access_type = &character;
+    load = rcc_ir_append(
+        entry, RCC_IR_LOAD, i32, &allocation->result, 1u, NULL, 0u);
+    assert(load != NULL);
+    load->source_access_type = &integer;
+    append_return(entry, load->result);
+
+    assert(rcc_ir_optimize_function(
+        function, 2u, &stats, error, sizeof(error)));
+    assert(error[0] == '\0');
+    assert(count_opcode(function, RCC_IR_LOAD) == 1u);
+    assert(rcc_ir_verify_function(function, error, sizeof(error)));
+    rcc_ir_module_destroy(module);
+}
+
 static size_t count_opcode(const RccIrFunction* function,
                            RccIrOpcode opcode)
 {
@@ -108,6 +539,20 @@ static size_t count_opcode(const RccIrFunction* function,
         }
     }
     return count;
+}
+
+static const RccIrBlock* find_opcode_block(const RccIrFunction* function,
+                                           RccIrOpcode opcode)
+{
+    const RccIrBlock* block;
+    for (block = function->first_block; block; block = block->next) {
+        const RccIrInstruction* instruction;
+        for (instruction = block->first; instruction;
+             instruction = instruction->next) {
+            if (instruction->opcode == opcode) return block;
+        }
+    }
+    return NULL;
 }
 
 static void assert_returned_constant(const RccIrFunction* function,
@@ -2322,10 +2767,13 @@ static void verify_loop_invariant_initialized_local_load(void)
         if (should_hoist) {
             /* Simplification may fold the hoisted load to its dominating
              * store value and detach the now-dead instruction. */
-            assert(load->block == NULL ||
-                   load->block == function->first_block);
+            const RccIrBlock* load_block = find_opcode_block(
+                function, RCC_IR_LOAD);
+            assert(load_block == NULL ||
+                   load_block == function->first_block);
         } else {
-            assert(load->block == function->first_block->next->next);
+            assert(find_opcode_block(function, RCC_IR_LOAD) ==
+                   function->first_block->next->next);
         }
         assert(rcc_ir_verify_function(function, error, sizeof(error)));
         rcc_ir_module_destroy(module);
@@ -2559,6 +3007,14 @@ static void verify_loop_invariant_code_motion_preserves_entry_phi_values(void)
 
 int main(void)
 {
+    g_opts.cxx_mode = false;
+    verify_c_effective_alias_compatibility();
+    verify_dominator_memory_facts_reach_single_predecessor();
+    verify_unknown_size_realloc_preserves_defined_prefix();
+    verify_character_representation_load_from_allocated_storage();
+    verify_partial_memcpy_character_representation();
+    verify_unknown_size_memcpy_preserves_other_objects();
+    verify_character_write_invalidates_overlapping_typed_load();
     verify_optimization_level_pipeline();
     verify_debug_local_promotion_policy();
     verify_diamond_promotion();

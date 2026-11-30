@@ -26206,6 +26206,30 @@ test-direct-relocation: $(RCC_TARGET) $(RLD_TARGET) $(RINVALIDATE)
 	$(TEST_OUT)/pointer_arithmetic_run_test $(TEST_OUT)/direct/x64.ro
 	@echo "Direct RIN/RLL/NDRV v3 symbol relocation and alignment tests completed"
 
+define C17_EFFECTIVE_TYPE_RUN_PAIR
+	$(CC) $(1) -std=c17 $(2) -Wall -Wextra -Werror \
+		-Wno-builtin-declaration-mismatch \
+		-o $(TEST_OUT)/c17-effective-type-aliasing/gcc-$(3)-$(4) \
+		tests/c17_effective_type_aliasing_run.c
+	$(RCC_TARGET) --target $(5) -std=c17 $(2) -S \
+		-o $(TEST_OUT)/c17-effective-type-aliasing/rcc-$(3)-$(4).s \
+		tests/c17_effective_type_aliasing_run.c
+	$(CC) $(1) -no-pie -o \
+		$(TEST_OUT)/c17-effective-type-aliasing/rcc-$(3)-$(4) \
+		$(TEST_OUT)/c17-effective-type-aliasing/rcc-$(3)-$(4).s
+	python3 tests/compare_exit_codes.py \
+		--reference $(TEST_OUT)/c17-effective-type-aliasing/gcc-$(3)-$(4) \
+		--candidate $(TEST_OUT)/c17-effective-type-aliasing/rcc-$(3)-$(4)
+endef
+
+test-c17-effective-type-aliasing: $(RCC_TARGET)
+	$(call MKDIR_P,$(TEST_OUT)/c17-effective-type-aliasing)
+	$(call C17_EFFECTIVE_TYPE_RUN_PAIR,-m32,-O0,x86,o0,i686-unknown-rinos)
+	$(call C17_EFFECTIVE_TYPE_RUN_PAIR,-m32,-O2,x86,o2,i686-unknown-rinos)
+	$(call C17_EFFECTIVE_TYPE_RUN_PAIR,,-O0,x64,o0,x86_64-unknown-rinos)
+	$(call C17_EFFECTIVE_TYPE_RUN_PAIR,,-O2,x64,o2,x86_64-unknown-rinos)
+	@echo "C17 effective-type aliasing GCC differential tests completed"
+
 test-ir:
 	$(call MKDIR_P,$(TEST_OUT))
 	$(CC) $(IR_X86_HOST_FLAGS) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/ir_test-x86 \
