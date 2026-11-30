@@ -932,6 +932,75 @@ static void verify_unknown_size_memcpy_preserves_other_objects(void)
     rcc_ir_module_destroy(module);
 }
 
+static void verify_unknown_size_copy_invalidates_destination(void)
+{
+    static Type integer = {
+        .kind = TYPE_INT,
+        .size = 4,
+        .align = 4,
+    };
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrType parameter_types[] = {i32};
+    for (unsigned move = 0u; move < 2u; ++move) {
+        RccIrModule* module = rcc_ir_module_create();
+        RccIrFunction* function = rcc_ir_function_add(
+            module, move ? "unknown_size_memmove_invalidates" :
+                           "unknown_size_memcpy_invalidates",
+            i32, parameter_types, 1u);
+        RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+        RccIrValue allocation_size = append_const(entry, i32, 4u);
+        RccIrInstruction* source = rcc_ir_append(
+            entry, RCC_IR_CALL, pointer, &allocation_size, 1u, NULL, 0u);
+        RccIrInstruction* destination = rcc_ir_append(
+            entry, RCC_IR_CALL, pointer, &allocation_size, 1u, NULL, 0u);
+        RccIrValue source_value = append_const(entry, i32, 0x2468ace0u);
+        RccIrValue destination_value = append_const(entry, i32, 0x13579bdfu);
+        RccIrInstruction* source_store;
+        RccIrInstruction* destination_store;
+        RccIrValue copy_operands[3];
+        RccIrInstruction* copy;
+        RccIrInstruction* load;
+        RccIrOptimizationStats stats;
+        char error[256];
+
+        assert(source != NULL && destination != NULL);
+        rcc_ir_set_callee(source, "malloc");
+        rcc_ir_set_callee(destination, "malloc");
+        source_store = rcc_ir_append(
+            entry, RCC_IR_STORE, rcc_ir_type_void(),
+            (RccIrValue[]){source_value, source->result}, 2u, NULL, 0u);
+        destination_store = rcc_ir_append(
+            entry, RCC_IR_STORE, rcc_ir_type_void(),
+            (RccIrValue[]){destination_value, destination->result},
+            2u, NULL, 0u);
+        assert(source_store != NULL && destination_store != NULL);
+        source_store->source_access_type = &integer;
+        destination_store->source_access_type = &integer;
+        copy_operands[0] = destination->result;
+        copy_operands[1] = source->result;
+        copy_operands[2] = function->parameters[0];
+        copy = rcc_ir_append(
+            entry, RCC_IR_CALL, rcc_ir_type_void(),
+            copy_operands, 3u, NULL, 0u);
+        assert(copy != NULL);
+        rcc_ir_set_callee(copy, move ? "memmove" : "memcpy");
+        load = rcc_ir_append(
+            entry, RCC_IR_LOAD, i32, &destination->result,
+            1u, NULL, 0u);
+        assert(load != NULL);
+        load->source_access_type = &integer;
+        append_return(entry, load->result);
+
+        assert(rcc_ir_optimize_function(
+            function, 2u, &stats, error, sizeof(error)));
+        assert(error[0] == '\0');
+        assert(count_opcode(function, RCC_IR_LOAD) == 1u);
+        assert(rcc_ir_verify_function(function, error, sizeof(error)));
+        rcc_ir_module_destroy(module);
+    }
+}
+
 static void verify_character_write_invalidates_overlapping_typed_load(void)
 {
     static Type integer = {
@@ -3489,6 +3558,7 @@ int main(void)
     verify_character_representation_load_from_allocated_storage();
     verify_partial_memcpy_character_representation();
     verify_unknown_size_memcpy_preserves_other_objects();
+    verify_unknown_size_copy_invalidates_destination();
     verify_character_write_invalidates_overlapping_typed_load();
     verify_optimization_level_pipeline();
     verify_debug_local_promotion_policy();
