@@ -782,6 +782,7 @@ static Type* sema_expr_reuse_preanalyzed(Expr* expression,
     return sema_expr(expression);
 }
 static void sema_initializer(Type* type, Expr* initializer);
+static void sema_infer_initializer_type(Type* type, Expr* initializer);
 static Expr* sema_cxx_default_member_initializer(Type* type,
                                                 Expr* source,
                                                 SourceLoc loc);
@@ -32267,6 +32268,12 @@ static Type* sema_expr_impl(Expr* expr) {
         }
 
         case EXPR_COMPOUND:
+            /* An unsized array compound literal takes its extent from its
+             * initializer (C11 6.5.2.5), as an incomplete array declaration does. */
+            if (expr->compound_type && expr->compound_type->kind == TYPE_ARRAY &&
+                expr->compound_type->array_len < 0) {
+                sema_infer_initializer_type(expr->compound_type, expr);
+            }
             if (!expr->compound_type && rcc_parser_is_cxx_mode()) {
                 /* A C++ braced-init-list gets its type from the destination
                  * aggregate subobject.  It can be visited while the parser
@@ -38659,6 +38666,19 @@ static void sema_initializer(Type* type, Expr* initializer) {
                 rcc_error(initializer->loc,
                           "incompatible types in initialization");
             }
+        }
+        return;
+    }
+    /* A typed array compound literal such as `int *p = (int[]){1, 2};` is an
+     * ordinary expression whose array value decays to a pointer. Its braces
+     * belong to the literal, not to a scalar braced initializer. */
+    if (initializer->kind == EXPR_COMPOUND && initializer->compound_type &&
+        initializer->compound_type->kind == TYPE_ARRAY &&
+        type->kind == TYPE_PTR) {
+        sema_expr(initializer);
+        if (!implicit_cast(initializer, type)) {
+            rcc_error(initializer->loc,
+                      "incompatible types in initialization");
         }
         return;
     }

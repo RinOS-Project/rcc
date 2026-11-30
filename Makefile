@@ -1868,7 +1868,7 @@ endif
 test-ci: $(TEST_CI_TARGETS)
 	@echo "RCC production C17/C++20, IR, ABI, image, and bootstrap regression gate completed"
 
-test-c17: $(RCC_TARGET) $(C17_REGRESSION_TARGETS)
+test-c17: $(RCC_TARGET) $(C17_REGRESSION_TARGETS) test-c-compound-literal-pointer-decay
 	@echo "RCC C17 conformance compile-and-run suite completed"
 
 test-c11-threads-sdk: $(RCC_TARGET)
@@ -2665,6 +2665,22 @@ test-c23-typeof-evaluation-once: $(RCC_TARGET)
 	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c23 -fverified-backend -c -o $(TEST_OUT)/c23-typeof-evaluation-once/x64-verified.ro tests/c23_typeof_evaluation_once.c
 	$(CC) -o $(TEST_OUT)/c23-typeof-evaluation-once/x64-host $(TEST_OUT)/c23-typeof-evaluation-once/x64.s
 	$(TEST_OUT)/c23-typeof-evaluation-once/x64-host
+
+test-c-initializer-designator-brace-elision: $(RCC_TARGET)
+	$(call MKDIR_P,$(TEST_OUT)/test-c-initializer-designator-brace-elision)
+	$(RCC_TARGET) --target i686-unknown-rinos -std=c23 -c -o $(TEST_OUT)/test-c-initializer-designator-brace-elision/x86.ro tests/c_initializer_designator_brace_elision.c
+	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c23 -c -o $(TEST_OUT)/test-c-initializer-designator-brace-elision/x64.ro tests/c_initializer_designator_brace_elision.c
+	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c23 -S -o $(TEST_OUT)/test-c-initializer-designator-brace-elision/x64.s tests/c_initializer_designator_brace_elision.c
+	$(CC) -o $(TEST_OUT)/test-c-initializer-designator-brace-elision/x64-host $(TEST_OUT)/test-c-initializer-designator-brace-elision/x64.s
+	$(TEST_OUT)/test-c-initializer-designator-brace-elision/x64-host
+
+test-c-compound-literal-pointer-decay: $(RCC_TARGET)
+	$(call MKDIR_P,$(TEST_OUT)/test-c-compound-literal-pointer-decay)
+	$(RCC_TARGET) --target i686-unknown-rinos -std=c17 -c -o $(TEST_OUT)/test-c-compound-literal-pointer-decay/x86.ro tests/c_compound_literal_pointer_decay.c
+	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c17 -c -o $(TEST_OUT)/test-c-compound-literal-pointer-decay/x64.ro tests/c_compound_literal_pointer_decay.c
+	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c17 -S -o $(TEST_OUT)/test-c-compound-literal-pointer-decay/x64.s tests/c_compound_literal_pointer_decay.c
+	$(CC) -o $(TEST_OUT)/test-c-compound-literal-pointer-decay/x64-host $(TEST_OUT)/test-c-compound-literal-pointer-decay/x64.s
+	$(TEST_OUT)/test-c-compound-literal-pointer-decay/x64-host
 
 test-c23-typeof-type-name: $(RCC_TARGET)
 	$(call MKDIR_P,$(TEST_OUT)/c23-typeof-type-name)

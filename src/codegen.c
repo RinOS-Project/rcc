@@ -22601,6 +22601,14 @@ static bool gen_local_initializer(Module* mod, Type* type, Expr* initializer,
         initializer->call_result_offset = result_offset;
         return true;
     }
+    /* A typed array compound literal used as a pointer decays to its address. */
+    if (type->kind == TYPE_PTR && initializer->kind == EXPR_COMPOUND &&
+        initializer->compound_type &&
+        initializer->compound_type->kind == TYPE_ARRAY) {
+        gen_expr(mod, initializer);
+        emit_store_typed32(mod, EBP, displacement, EAX, type);
+        return true;
+    }
     if (initializer->kind == EXPR_COMPOUND &&
         initializer->compound_constructor && type->cxx_class) {
         emit_byte(mod, 0x8D);  /* LEA EAX, [EBP+disp32] */

@@ -5280,6 +5280,14 @@ static bool gen64_local_initializer(Module* mod, Type* type,
         initializer->call_result_offset = result_offset;
         return true;
     }
+    /* A typed array compound literal used as a pointer decays to its address. */
+    if (type->kind == TYPE_PTR && initializer->kind == EXPR_COMPOUND &&
+        initializer->compound_type &&
+        initializer->compound_type->kind == TYPE_ARRAY) {
+        gen64_expr(mod, initializer);
+        emit64_store_typed(mod, RBP, displacement, RAX, type);
+        return true;
+    }
     if (initializer->kind == EXPR_COMPOUND &&
         initializer->compound_constructor && type->cxx_class) {
         emit64_lea(mod, RAX, RBP, displacement);
