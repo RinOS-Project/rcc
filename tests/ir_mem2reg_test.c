@@ -362,6 +362,91 @@ static void verify_join_load_uses_memory_phi(void)
     rcc_ir_module_destroy(module);
 }
 
+static void verify_join_load_uses_copy_memory_phi(void)
+{
+    static Type integer = {
+        .kind = TYPE_INT,
+        .size = 4,
+        .align = 4,
+    };
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType i1 = rcc_ir_type_integer(1u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrType parameters[] = {i1};
+    RccIrModule* module = rcc_ir_module_create();
+    RccIrFunction* function = rcc_ir_function_add(
+        module, "join_copy_memory_phi", i32, parameters, 1u);
+    RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrBlock* left = rcc_ir_block_add(function, "left");
+    RccIrBlock* right = rcc_ir_block_add(function, "right");
+    RccIrBlock* merge = rcc_ir_block_add(function, "merge");
+    RccIrValue size = append_const(entry, i32, 4u);
+    RccIrInstruction* first = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrInstruction* second = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrInstruction* destination = rcc_ir_append(
+        entry, RCC_IR_CALL, pointer, &size, 1u, NULL, 0u);
+    RccIrValue first_value = append_const(entry, i32, 0x10203040u);
+    RccIrValue second_value = append_const(entry, i32, 0x50607080u);
+    RccIrInstruction* first_store;
+    RccIrInstruction* second_store;
+    RccIrInstruction* left_copy;
+    RccIrInstruction* right_copy;
+    RccIrInstruction* load;
+    RccIrOptimizationStats stats;
+    char error[256];
+
+    assert(first != NULL && second != NULL && destination != NULL);
+    rcc_ir_set_callee(first, "malloc");
+    rcc_ir_set_callee(second, "malloc");
+    rcc_ir_set_callee(destination, "malloc");
+    first_store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){first_value, first->result}, 2u, NULL, 0u);
+    second_store = rcc_ir_append(
+        entry, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){second_value, second->result}, 2u, NULL, 0u);
+    assert(first_store != NULL && second_store != NULL);
+    first_store->source_access_type = &integer;
+    second_store->source_access_type = &integer;
+    append_cond_branch(entry, function->parameters[0],
+                       left->id, right->id);
+    RccIrValue left_copy_operands[] = {
+        destination->result, first->result, size,
+    };
+    RccIrValue right_copy_operands[] = {
+        destination->result, second->result, size,
+    };
+    left_copy = rcc_ir_append(
+        left, RCC_IR_CALL, rcc_ir_type_void(),
+        left_copy_operands, 3u, NULL, 0u);
+    right_copy = rcc_ir_append(
+        right, RCC_IR_CALL, rcc_ir_type_void(),
+        right_copy_operands, 3u, NULL, 0u);
+    assert(left_copy != NULL && right_copy != NULL);
+    rcc_ir_set_callee(left_copy, "memcpy");
+    rcc_ir_set_callee(right_copy, "memcpy");
+    append_branch(left, merge->id);
+    append_branch(right, merge->id);
+    load = rcc_ir_append(
+        merge, RCC_IR_LOAD, i32, &destination->result, 1u, NULL, 0u);
+    assert(load != NULL);
+    load->source_access_type = &integer;
+    append_return(merge, load->result);
+
+    assert(rcc_ir_optimize_function(
+        function, 2u, &stats, error, sizeof(error)));
+    assert(error[0] == '\0');
+    assert(count_opcode(function, RCC_IR_LOAD) == 0u);
+    assert(count_opcode(function, RCC_IR_PHI) == 1u);
+    assert(merge->first != NULL && merge->first->opcode == RCC_IR_PHI);
+    assert(merge->first->operand_count == 2u);
+    assert(merge->first->operands[0] != merge->first->operands[1]);
+    assert(rcc_ir_verify_function(function, error, sizeof(error)));
+    rcc_ir_module_destroy(module);
+}
+
 static void verify_indirect_restrict_pointer_update_keeps_origin(void)
 {
     Type integer = {0};
@@ -461,6 +546,130 @@ static void verify_indirect_restrict_pointer_update_keeps_origin(void)
         }
     }
     assert(left_loads == 1u);
+    assert(rcc_ir_verify_function(function, error, sizeof(error)));
+    rcc_ir_module_destroy(module);
+}
+
+static void verify_joined_indirect_restrict_pointer_origin(void)
+{
+    Type integer = {0};
+    Type restricted_pointer = {0};
+    Decl first_parameter = {0};
+    Decl second_parameter = {0};
+    RccIrType i32 = rcc_ir_type_integer(32u);
+    RccIrType i1 = rcc_ir_type_integer(1u);
+    RccIrType pointer = rcc_ir_type_pointer(0u);
+    RccIrType parameters[] = {pointer, pointer, i1};
+    RccIrModule* module = rcc_ir_module_create();
+    RccIrFunction* function = rcc_ir_function_add(
+        module, "joined_indirect_restrict_origin", i32, parameters, 3u);
+    RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrBlock* left = rcc_ir_block_add(function, "left");
+    RccIrBlock* right = rcc_ir_block_add(function, "right");
+    RccIrBlock* merge = rcc_ir_block_add(function, "merge");
+    RccIrValue slot = append_alloca(
+        entry, g_opts.target_arch == ARCH_X64 ? 8u : 4u);
+    RccIrValue zero = append_const(entry, i32, 0u);
+    RccIrInstruction* slot_alias = rcc_ir_append(
+        entry, RCC_IR_GEP, pointer, (RccIrValue[]){slot, zero},
+        2u, NULL, 0u);
+    RccIrInstruction* right_offset;
+    RccIrInstruction* right_pointer;
+    RccIrInstruction* left_store;
+    RccIrInstruction* right_store;
+    RccIrInstruction* before;
+    RccIrInstruction* selected;
+    RccIrInstruction* selected_store;
+    RccIrInstruction* after;
+    RccIrValue assigned;
+    RccIrValue sum;
+    RccIrOptimizationStats stats;
+    size_t second_parameter_loads = 0u;
+    char error[256];
+
+    integer.kind = TYPE_INT;
+    integer.size = 4;
+    integer.align = 4;
+    restricted_pointer.kind = TYPE_PTR;
+    restricted_pointer.size =
+        g_opts.target_arch == ARCH_X64 ? 8 : 4;
+    restricted_pointer.align = restricted_pointer.size;
+    restricted_pointer.base = &integer;
+    restricted_pointer.is_restrict = true;
+    first_parameter.kind = DECL_PARAM;
+    first_parameter.type = &restricted_pointer;
+    second_parameter.kind = DECL_PARAM;
+    second_parameter.type = &restricted_pointer;
+    function->parameter_source_declarations[0] = &first_parameter;
+    function->parameter_source_declarations[1] = &second_parameter;
+    assert(slot_alias != NULL);
+    rcc_ir_set_immediate(slot_alias, 1u);
+    append_cond_branch(entry, function->parameters[2],
+                       left->id, right->id);
+
+    right_offset = rcc_ir_append(
+        right, RCC_IR_CONST_INT, i32, NULL, 0u, NULL, 0u);
+    assert(right_offset != NULL);
+    rcc_ir_set_immediate(right_offset, 1u);
+    right_pointer = rcc_ir_append(
+        right, RCC_IR_GEP, pointer,
+        (RccIrValue[]){function->parameters[0], right_offset->result},
+        2u, NULL, 0u);
+    assert(right_pointer != NULL);
+    rcc_ir_set_immediate(right_pointer, 4u);
+    left_store = rcc_ir_append(
+        left, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){function->parameters[0], slot_alias->result},
+        2u, NULL, 0u);
+    right_store = rcc_ir_append(
+        right, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){right_pointer->result, slot_alias->result},
+        2u, NULL, 0u);
+    assert(left_store != NULL && right_store != NULL);
+    left_store->source_access_type = &restricted_pointer;
+    right_store->source_access_type = &restricted_pointer;
+    append_branch(left, merge->id);
+    append_branch(right, merge->id);
+
+    before = rcc_ir_append(
+        merge, RCC_IR_LOAD, i32, &function->parameters[1], 1u,
+        NULL, 0u);
+    selected = rcc_ir_append(
+        merge, RCC_IR_LOAD, pointer, &slot, 1u, NULL, 0u);
+    assert(selected != NULL);
+    assigned = append_const(merge, i32, 7u);
+    selected_store = rcc_ir_append(
+        merge, RCC_IR_STORE, rcc_ir_type_void(),
+        (RccIrValue[]){assigned, selected->result}, 2u, NULL, 0u);
+    after = rcc_ir_append(
+        merge, RCC_IR_LOAD, i32, &function->parameters[1], 1u,
+        NULL, 0u);
+    assert(before != NULL && selected != NULL &&
+           selected_store != NULL && after != NULL);
+    before->source_access_type = &integer;
+    selected->source_access_type = &restricted_pointer;
+    selected_store->source_access_type = &integer;
+    after->source_access_type = &integer;
+    sum = append_binary(merge, RCC_IR_ADD, i32,
+                        before->result, after->result);
+    append_return(merge, sum);
+
+    assert(rcc_ir_optimize_function(
+        function, 2u, &stats, error, sizeof(error)));
+    assert(error[0] == '\0');
+    for (RccIrBlock* block = function->first_block; block;
+         block = block->next) {
+        for (RccIrInstruction* instruction = block->first; instruction;
+             instruction = instruction->next) {
+            if (instruction->opcode == RCC_IR_LOAD &&
+                instruction->type.kind == RCC_IR_TYPE_INTEGER &&
+                instruction->operand_count == 1u &&
+                instruction->operands[0] == function->parameters[1]) {
+                ++second_parameter_loads;
+            }
+        }
+    }
+    assert(second_parameter_loads == 1u);
     assert(rcc_ir_verify_function(function, error, sizeof(error)));
     rcc_ir_module_destroy(module);
 }
@@ -3273,7 +3482,9 @@ int main(void)
     verify_dominator_memory_facts_reach_single_predecessor();
     verify_dominator_memory_facts_at_join();
     verify_join_load_uses_memory_phi();
+    verify_join_load_uses_copy_memory_phi();
     verify_indirect_restrict_pointer_update_keeps_origin();
+    verify_joined_indirect_restrict_pointer_origin();
     verify_unknown_size_realloc_preserves_defined_prefix();
     verify_character_representation_load_from_allocated_storage();
     verify_partial_memcpy_character_representation();

@@ -1798,6 +1798,7 @@ typedef struct {
     RccIrInstruction** alloca_definitions;
     RccIrInstruction** value_definitions;
     RccIrCseMemoryLocation* memory_locations;
+    size_t memory_location_count;
     RccIrValue* stored_values;
     RccIrInstruction** pending_stores;
     bool* has_stored_values;
@@ -1814,6 +1815,8 @@ typedef struct {
     size_t memory_value_fact_capacity;
     RccIrCseMemoryValueFact* realloc_fact_buffer;
     size_t realloc_fact_buffer_capacity;
+    RccIrCseStoreFactSnapshot* block_exit_facts;
+    bool* block_exit_facts_valid;
     bool restrict_aliasing_valid;
     bool has_union_memory_access;
     RccIrFunction* function;
@@ -1930,9 +1933,10 @@ static bool ir_pass_cse_memory_location(
     RccIrCseMemoryLocation* output) {
     RccIrCseMemoryLocation* location;
     RccIrInstruction* definition;
-    if (!context || !output || value >= context->replacement_count ||
-        !context->memory_locations || !context->value_definitions ||
-        depth >= context->replacement_count) {
+    if (!context || !output || !context->memory_locations ||
+        !context->value_definitions ||
+        value >= context->memory_location_count ||
+        depth >= context->memory_location_count) {
         return false;
     }
     location = &context->memory_locations[value];
@@ -1942,7 +1946,8 @@ static bool ir_pass_cse_memory_location(
     }
     if (location->state == 1u) return false;
     location->state = 1u;
-    definition = context->value_definitions[value];
+    definition = value < context->replacement_count
+        ? context->value_definitions[value] : NULL;
     if (!definition) {
         const Decl* parameter_declaration = NULL;
         if (!g_opts.cxx_mode &&
@@ -2085,8 +2090,11 @@ static bool ir_pass_cse_memory_location(
                definition->operand_count != 0u) {
         RccIrCseMemoryLocation merged;
         bool have_merged = false;
+        bool same_object = true;
         bool offsets_match = true;
         bool restrict_origins_match = true;
+        const Decl* common_restrict_origin = NULL;
+        bool common_origin_is_restrict = false;
         for (size_t incoming = 0u;
              incoming < definition->operand_count; ++incoming) {
             RccIrCseMemoryLocation source;
@@ -2098,35 +2106,48 @@ static bool ir_pass_cse_memory_location(
             }
             if (!have_merged) {
                 merged = source;
+                common_restrict_origin = source.restrict_origin;
+                common_origin_is_restrict =
+                    source.restrict_origin_is_restrict;
                 have_merged = true;
                 continue;
             }
-            if (merged.object != source.object) {
-                have_merged = false;
-                break;
-            }
+            if (merged.object != source.object) same_object = false;
             if (!merged.byte_offset_known ||
                 !source.byte_offset_known ||
                 merged.byte_offset != source.byte_offset) {
                 offsets_match = false;
             }
-            if (merged.restrict_origin != source.restrict_origin) {
+            if (common_restrict_origin != source.restrict_origin ||
+                common_origin_is_restrict !=
+                    source.restrict_origin_is_restrict) {
                 restrict_origins_match = false;
             }
-            merged.restrict_origin_is_restrict |=
-                source.restrict_origin_is_restrict;
         }
         if (have_merged) {
-            location->object = merged.object;
-            location->byte_offset_known = offsets_match;
-            location->byte_offset = offsets_match
-                ? merged.byte_offset : 0u;
-            if (restrict_origins_match) {
+            if (same_object) {
+                location->object = merged.object;
+                location->byte_offset_known = offsets_match;
+                location->byte_offset = offsets_match
+                    ? merged.byte_offset : 0u;
+            } else if (restrict_origins_match &&
+                       common_restrict_origin &&
+                       common_origin_is_restrict) {
+                location->object = value;
+                location->byte_offset = 0u;
+                location->byte_offset_known = true;
+            } else {
+                have_merged = false;
+            }
+            if (have_merged && restrict_origins_match) {
                 location->restrict_origin = merged.restrict_origin;
                 location->restrict_origin_is_restrict =
-                    merged.restrict_origin_is_restrict;
+                    common_origin_is_restrict;
+                if (!same_object) {
+                    location->restrict_origin = common_restrict_origin;
+                }
             }
-            location->valid = true;
+            location->valid = have_merged;
         }
     }
 done:
@@ -2672,6 +2693,25 @@ static bool ir_pass_cse_join_fact_is_unmodified(
     return true;
 }
 
+static bool ir_pass_cse_join_instruction_invalidates_restrict_provenance(
+    const RccIrInstruction* instruction) {
+    if (!instruction) return true;
+    if (instruction->opcode == RCC_IR_CALL) {
+        if (ir_pass_cse_is_memory_copy_call(instruction)) return false;
+        return !instruction->callee ||
+            (strcmp(instruction->callee, "realloc") != 0 &&
+             strcmp(instruction->callee, "malloc") != 0 &&
+             strcmp(instruction->callee, "calloc") != 0 &&
+             strcmp(instruction->callee, "aligned_alloc") != 0 &&
+             strcmp(instruction->callee, "rin_malloc") != 0);
+    }
+    return instruction->opcode == RCC_IR_ATOMIC_FETCH_ADD ||
+        instruction->opcode == RCC_IR_ATOMIC_EXCHANGE ||
+        instruction->opcode == RCC_IR_ATOMIC_COMPARE_EXCHANGE ||
+        instruction->opcode == RCC_IR_SIGNAL_FENCE ||
+        instruction->opcode == RCC_IR_X86_FENV;
+}
+
 static bool ir_pass_cse_join_store_matches(
     const RccIrCseContext* context, const RccIrInstruction* instruction,
     RccIrValue object, uint64_t byte_offset, uint64_t byte_count,
@@ -2926,6 +2966,25 @@ static bool ir_pass_cse_filter_facts_at_join(
     }
     context->memory_value_fact_count = retained;
     ir_pass_cse_merge_join_store_facts(context, join_index);
+    if (context->restrict_aliasing_valid) {
+        for (size_t block_index = 0u;
+             block_index < context->block_count &&
+             context->restrict_aliasing_valid; ++block_index) {
+            if (!path_blocks[block_index] || block_index == parent_index ||
+                block_index == join_index) {
+                continue;
+            }
+            for (RccIrInstruction* instruction =
+                     context->blocks[block_index]->first;
+                 instruction; instruction = instruction->next) {
+                if (ir_pass_cse_join_instruction_invalidates_restrict_provenance(
+                        instruction)) {
+                    context->restrict_aliasing_valid = false;
+                    break;
+                }
+            }
+        }
+    }
     rcc_free(from_parent);
     rcc_free(to_join);
     rcc_free(path_blocks);
@@ -3882,11 +3941,11 @@ static void ir_pass_common_block(RccIrCseContext* context,
     saved_count = context->available_count;
     saved_load_count = context->block_load_count;
     if (!ir_pass_cse_block_has_single_predecessor(context, block_index)) {
-        if (block_index == 0u ||
-            !ir_pass_cse_filter_facts_at_join(context, block_index)) {
+        if (block_index == 0u) {
             ir_pass_clear_block_store_facts(context);
-        }
-        if (block_index != 0u) {
+        } else if (!ir_pass_cse_filter_facts_at_join(
+                       context, block_index)) {
+            ir_pass_clear_block_store_facts(context);
             context->restrict_aliasing_valid = false;
         }
     }
@@ -4104,6 +4163,18 @@ static void ir_pass_common_block(RccIrCseContext* context,
         }
         instruction = next;
     }
+    if (context->block_exit_facts &&
+        context->block_exit_facts_valid &&
+        !context->block_exit_facts_valid[block_index]) {
+        if (!ir_pass_cse_capture_store_facts(
+                context, &context->block_exit_facts[block_index])) {
+            ir_pass_error(context->error, context->error_size,
+                          "SSA GVN could not preserve block memory facts");
+            context->failed = true;
+            return;
+        }
+        context->block_exit_facts_valid[block_index] = true;
+    }
     for (child = 0u; child < context->block_count; ++child) {
         if (context->dominator_children[
                 block_index * context->block_count + child]) {
@@ -4160,48 +4231,109 @@ static bool ir_pass_cse_join_predecessor_store_value(
     const RccIrInstruction* load,
     const RccIrCseMemoryLocation* load_location, uint64_t load_bytes,
     RccIrValue* value_out) {
-    RccIrValue stored_value = RCC_IR_VALUE_NONE;
-    if (!context || !load || !load_location || !value_out) return false;
-    for (RccIrInstruction* instruction =
-             context->blocks[predecessor_index]->first;
-         instruction; instruction = instruction->next) {
-        bool matching_store = false;
-        if (instruction->opcode == RCC_IR_STORE &&
-            instruction->operand_count == 2u &&
-            !instruction->volatile_access &&
-            !instruction->union_member_access &&
-            !load->union_member_access &&
-            ir_pass_cse_store_load_types_compatible(
-                context, load, instruction)) {
-            RccIrCseMemoryLocation store_location;
-            uint64_t store_bytes = ir_pass_cse_memory_access_bytes(
-                context, instruction, false);
-            RccIrValue value = ir_pass_cse_resolve_extended_value(
-                context, instruction->operands[0]);
-            matching_store = store_bytes == load_bytes &&
-                value < context->function->value_count &&
-                rcc_ir_type_equal(
-                    context->function->value_types[value], load->type) &&
-                ir_pass_cse_memory_location(
-                    context, instruction->operands[1], 0u,
-                    &store_location) &&
-                store_location.valid && store_location.byte_offset_known &&
-                ir_pass_value_is_unique_object(
-                    context, store_location.object) &&
-                store_location.object == load_location->object &&
-                store_location.byte_offset == load_location->byte_offset;
-            if (matching_store) stored_value = value;
-        }
-        if (!matching_store &&
-            ir_pass_cse_instruction_clobbers_memory_range(
-                context, instruction, load_location->object,
-                load_location->byte_offset, load_bytes)) {
-            stored_value = RCC_IR_VALUE_NONE;
-        }
+    const RccIrCseStoreFactSnapshot* snapshot;
+    if (!context || !load || !load_location || !value_out ||
+        predecessor_index >= context->block_count ||
+        !context->block_exit_facts || !context->block_exit_facts_valid ||
+        !context->block_exit_facts_valid[predecessor_index]) {
+        return false;
     }
-    if (stored_value == RCC_IR_VALUE_NONE) return false;
-    *value_out = stored_value;
-    return true;
+    snapshot = &context->block_exit_facts[predecessor_index];
+    for (size_t index = snapshot->store_count; index != 0u; --index) {
+        const RccIrCseStoreFactSnapshotEntry* fact =
+            &snapshot->stores[index - 1u];
+        RccIrCseMemoryLocation write_location;
+        RccIrInstruction* write = fact->instruction;
+        uint64_t write_end;
+        uint64_t load_end;
+        RccIrValue value;
+        bool compatible;
+        if (!write ||
+            !ir_pass_cse_memory_location(
+                context, fact->address, 0u, &write_location) ||
+            !write_location.valid || !write_location.byte_offset_known ||
+            !ir_pass_value_is_unique_object(
+                context, write_location.object)) {
+            return false;
+        }
+        if (write_location.object != load_location->object) continue;
+        if (fact->byte_count == 0u ||
+            fact->byte_count > UINT64_MAX - write_location.byte_offset ||
+            load_bytes > UINT64_MAX - load_location->byte_offset) {
+            return false;
+        }
+        write_end = write_location.byte_offset + fact->byte_count;
+        load_end = load_location->byte_offset + load_bytes;
+        if (load_end <= write_location.byte_offset ||
+            write_end <= load_location->byte_offset) {
+            continue;
+        }
+        if (write_location.byte_offset != load_location->byte_offset ||
+            fact->byte_count != load_bytes || !fact->has_value ||
+            !fact->access_type || fact->access_type->is_volatile ||
+            fact->access_type->is_atomic || write->volatile_access ||
+            (!fact->is_copy && write->union_member_access) ||
+            load->union_member_access || !load->source_access_type ||
+            load->source_access_type->is_volatile ||
+            load->source_access_type->is_atomic) {
+            return false;
+        }
+        if (fact->is_copy) {
+            compatible = !g_opts.cxx_mode &&
+                !context->has_union_memory_access &&
+                type_c_effective_alias_compatible(
+                    load->source_access_type, fact->access_type);
+        } else {
+            compatible = ir_pass_cse_store_load_types_compatible(
+                context, load, write);
+        }
+        if (!compatible) return false;
+        value = ir_pass_cse_resolve_extended_value(context, fact->value);
+        if (value >= context->function->value_count) return false;
+        if (fact->value_byte_offset == 0u &&
+            rcc_ir_type_equal(
+                context->function->value_types[value], load->type)) {
+            *value_out = value;
+            return true;
+        }
+        return ir_pass_cse_character_value_from_constant(
+            context, load, load_location, write_location.byte_offset,
+            fact->byte_count, value, fact->value_byte_offset,
+            fact->access_type, value_out);
+    }
+    for (size_t index = snapshot->memory_value_count; index != 0u; --index) {
+        const RccIrCseMemoryValueFact* fact =
+            &snapshot->memory_values[index - 1u];
+        uint64_t fact_end;
+        uint64_t load_end;
+        RccIrValue value;
+        if (fact->object != load_location->object) continue;
+        if (fact->byte_count == 0u ||
+            fact->byte_count > UINT64_MAX - fact->byte_offset ||
+            load_bytes > UINT64_MAX - load_location->byte_offset) {
+            return false;
+        }
+        fact_end = fact->byte_offset + fact->byte_count;
+        load_end = load_location->byte_offset + load_bytes;
+        if (load_end <= fact->byte_offset ||
+            fact_end <= load_location->byte_offset) {
+            continue;
+        }
+        value = ir_pass_cse_resolve_extended_value(context, fact->value);
+        if (fact->byte_offset != load_location->byte_offset ||
+            fact->byte_count != load_bytes || !fact->access_type ||
+            fact->access_type->is_volatile || fact->access_type->is_atomic ||
+            !type_c_effective_alias_compatible(
+                load->source_access_type, fact->access_type) ||
+            value >= context->function->value_count ||
+            !rcc_ir_type_equal(
+                context->function->value_types[value], load->type)) {
+            return false;
+        }
+        *value_out = value;
+        return true;
+    }
+    return false;
 }
 
 static void ir_pass_cse_replace_all_uses(
@@ -4228,8 +4360,89 @@ static void ir_pass_cse_replace_all_uses(
     }
 }
 
+static bool ir_pass_cse_cache_join_pointer_phi_location(
+    RccIrCseContext* context, const RccIrInstruction* phi,
+    const RccIrValue* incoming_values, size_t incoming_count) {
+    RccIrCseMemoryLocation merged;
+    bool same_object = true;
+    bool same_offset = true;
+    bool same_origin = true;
+    const Decl* common_origin = NULL;
+    bool common_origin_is_restrict = false;
+    size_t old_count;
+    size_t new_count;
+    if (!context || !phi || !incoming_values || incoming_count == 0u ||
+        phi->type.kind != RCC_IR_TYPE_POINTER) {
+        return true;
+    }
+    old_count = context->memory_location_count;
+    new_count = context->function->value_count;
+    if (new_count > old_count) {
+        RccIrCseMemoryLocation* grown = rcc_realloc(
+            context->memory_locations,
+            new_count * sizeof(*context->memory_locations));
+        if (!grown) return false;
+        context->memory_locations = grown;
+        memset(&context->memory_locations[old_count], 0,
+               (new_count - old_count) * sizeof(*context->memory_locations));
+        context->memory_location_count = new_count;
+    }
+    memset(&context->memory_locations[phi->result], 0,
+           sizeof(*context->memory_locations));
+    context->memory_locations[phi->result].state = 2u;
+    memset(&merged, 0, sizeof(merged));
+    for (size_t index = 0u; index < incoming_count; ++index) {
+        RccIrCseMemoryLocation location;
+        if (!ir_pass_cse_memory_location(
+                context, incoming_values[index], 0u, &location) ||
+            !location.valid) {
+            return true;
+        }
+        if (index == 0u) {
+            merged = location;
+            common_origin = location.restrict_origin;
+            common_origin_is_restrict =
+                location.restrict_origin_is_restrict;
+            continue;
+        }
+        if (location.object != merged.object) same_object = false;
+        if (!location.byte_offset_known || !merged.byte_offset_known ||
+            location.byte_offset != merged.byte_offset) {
+            same_offset = false;
+        }
+        if (location.restrict_origin != common_origin ||
+            location.restrict_origin_is_restrict !=
+                common_origin_is_restrict) {
+            same_origin = false;
+        }
+    }
+    if (!same_object &&
+        (!same_origin || !common_origin ||
+         !common_origin_is_restrict)) {
+        return true;
+    }
+    if (same_object) {
+        if (!same_offset) merged.byte_offset_known = false;
+        merged.restrict_origin = same_origin ? common_origin : NULL;
+        merged.restrict_origin_is_restrict =
+            same_origin && common_origin_is_restrict;
+    } else {
+        merged.object = phi->result;
+        merged.byte_offset = 0u;
+        merged.byte_offset_known = true;
+        merged.restrict_origin = common_origin;
+        merged.restrict_origin_is_restrict = true;
+    }
+    merged.state = 2u;
+    merged.valid = true;
+    if (phi->result >= context->memory_location_count) return false;
+    context->memory_locations[phi->result] = merged;
+    return true;
+}
+
 static bool ir_pass_cse_forward_join_loads(
-    RccIrCseContext* context) {
+    RccIrCseContext* context, bool* changed_out) {
+    if (changed_out) *changed_out = false;
     if (!context || !context->blocks || !context->predecessors ||
         context->has_union_memory_access || g_opts.cxx_mode) {
         return true;
@@ -4255,6 +4468,7 @@ static bool ir_pass_cse_forward_join_loads(
             bool valid = true;
             bool all_same = true;
             RccIrValue first_value = RCC_IR_VALUE_NONE;
+            RccIrValue replacement_value = RCC_IR_VALUE_NONE;
             if (load->opcode != RCC_IR_LOAD || load->volatile_access ||
                 load->union_member_access || !load->source_access_type ||
                 load->source_access_type->is_volatile ||
@@ -4316,8 +4530,9 @@ static bool ir_pass_cse_forward_join_loads(
                 continue;
             }
             if (all_same) {
+                replacement_value = first_value;
                 ir_pass_cse_replace_all_uses(
-                    context->function, load->result, first_value);
+                    context->function, load->result, replacement_value);
             } else {
                 RccIrInstruction* phi = ir_pass_insert_phi(
                     context->blocks[block_index], load->type,
@@ -4343,13 +4558,23 @@ static bool ir_pass_cse_forward_join_loads(
                     }
                     ++value_index;
                 }
+                if (!ir_pass_cse_cache_join_pointer_phi_location(
+                        context, phi, incoming_values, incoming_count)) {
+                    rcc_free(incoming_values);
+                    return false;
+                }
                 ir_pass_cse_replace_all_uses(
                     context->function, load->result, phi->result);
+                replacement_value = phi->result;
             }
             rcc_free(incoming_values);
+            if (load->result < context->replacement_count) {
+                context->replacements[load->result] = replacement_value;
+            }
             ir_pass_unlink_instruction(load);
             ++context->stats->commoned_instructions;
             ++context->stats->removed_instructions;
+            if (changed_out) *changed_out = true;
             load = next;
         }
     }
@@ -4367,6 +4592,7 @@ static bool ir_pass_common_subexpressions(
     RccIrCseContext context;
     bool result = false;
     size_t index;
+    bool join_loads_forwarded = false;
     if (function->value_count == 0u) return true;
     memset(&context, 0, sizeof(context));
     if (!ir_pass_collect_blocks(function, &blocks, error, error_size) ||
@@ -4381,6 +4607,20 @@ static bool ir_pass_common_subexpressions(
     context.block_count = function->block_count;
     context.predecessors = predecessors;
     context.dominator_children = children;
+    context.block_exit_facts = rcc_alloc(
+        context.block_count * sizeof(*context.block_exit_facts));
+    context.block_exit_facts_valid = rcc_alloc(
+        context.block_count * sizeof(*context.block_exit_facts_valid));
+    if (!context.block_exit_facts || !context.block_exit_facts_valid) {
+        ir_pass_error(error, error_size,
+                      "SSA GVN could not allocate block memory snapshots");
+        goto cleanup;
+    }
+    memset(context.block_exit_facts, 0,
+           context.block_count * sizeof(*context.block_exit_facts));
+    for (index = 0u; index < context.block_count; ++index) {
+        context.block_exit_facts_valid[index] = false;
+    }
     context.available = rcc_alloc(
         function->value_count * sizeof(*context.available));
     context.block_loads = rcc_alloc(
@@ -4405,6 +4645,7 @@ static bool ir_pass_common_subexpressions(
         function->value_count * sizeof(*context.value_definitions));
     context.memory_locations = rcc_alloc(
         function->value_count * sizeof(*context.memory_locations));
+    context.memory_location_count = function->value_count;
     context.stored_values = rcc_alloc(
         function->value_count * sizeof(*context.stored_values));
     context.pending_stores = rcc_alloc(
@@ -4519,7 +4760,8 @@ static bool ir_pass_common_subexpressions(
     }
     ir_pass_common_block(&context, 0u);
     if (context.failed) goto cleanup;
-    if (!ir_pass_cse_forward_join_loads(&context)) {
+    if (!ir_pass_cse_forward_join_loads(
+            &context, &join_loads_forwarded)) {
         ir_pass_error(error, error_size,
                       "SSA GVN could not forward memory loads at joins");
         goto cleanup;
@@ -4531,6 +4773,14 @@ static bool ir_pass_common_subexpressions(
     }
     result = true;
 cleanup:
+    if (context.block_exit_facts) {
+        for (index = 0u; index < context.block_count; ++index) {
+            ir_pass_cse_release_store_facts(
+                &context.block_exit_facts[index]);
+        }
+    }
+    rcc_free(context.block_exit_facts);
+    rcc_free(context.block_exit_facts_valid);
     rcc_free(context.available);
     rcc_free(context.block_loads);
     rcc_free(context.direct_allocas);
@@ -4561,6 +4811,10 @@ cleanup:
     rcc_free(dominators);
     rcc_free(immediate);
     rcc_free(children);
+    if (result && join_loads_forwarded) {
+        return ir_pass_common_subexpressions(
+            function, stats, error, error_size);
+    }
     return result;
 }
 

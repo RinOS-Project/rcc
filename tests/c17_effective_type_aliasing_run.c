@@ -155,6 +155,43 @@ static int cfg_join_memory_value_selects_predecessor(int choose_first)
     return observed != (choose_first ? 0x10203040u : 0x50607080u);
 }
 
+static int cfg_join_copy_selects_predecessor(int choose_first)
+{
+    Pair first = {0x11223344u, 0x55667788u};
+    Pair second = {0x99aabbccu, 0xddeeff00u};
+    Pair* selected = (Pair*)malloc(sizeof(*selected));
+    int failed;
+    if (!selected) return 1;
+    if (choose_first) memcpy(selected, &first, sizeof(first));
+    else memcpy(selected, &second, sizeof(second));
+    failed = selected->first !=
+            (choose_first ? first.first : second.first) ||
+        selected->second !=
+            (choose_first ? first.second : second.second);
+    free(selected);
+    return failed;
+}
+
+static int restrict_pointer_join_keeps_parameter_origin(
+    int* restrict first, int* restrict second, int choose_first)
+{
+    int* selected;
+    int** selected_address = &selected;
+    int before = *second;
+    if (choose_first) *selected_address = first;
+    else *selected_address = first + 1;
+    *selected = 7;
+    return before != *second;
+}
+
+static int restrict_pointer_join_runtime_case(int choose_first)
+{
+    int first[2] = {13, 17};
+    int second = 29;
+    return restrict_pointer_join_keeps_parameter_origin(
+        first, &second, choose_first);
+}
+
 static int restrict_parameters_remain_disjoint(void)
 {
     int first = 0;
@@ -181,5 +218,9 @@ int main(void)
         indirect_restrict_pointer_update_is_visible() |
         cfg_join_memory_value_selects_predecessor(0) |
         cfg_join_memory_value_selects_predecessor(1) |
+        cfg_join_copy_selects_predecessor(0) |
+        cfg_join_copy_selects_predecessor(1) |
+        restrict_pointer_join_runtime_case(0) |
+        restrict_pointer_join_runtime_case(1) |
         restrict_parameters_remain_disjoint();
 }
