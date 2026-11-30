@@ -13989,6 +13989,25 @@ static bool sema_eval_constexpr_scalar_expr_unadjusted(
                     size_bits) ? 1 : 0;
                 return true;
             }
+            if (expression->call_func &&
+                expression->call_func->kind == EXPR_IDENT &&
+                expression->call_func->ident_name &&
+                (strcmp(expression->call_func->ident_name,
+                        "__builtin_add_overflow_p") == 0 ||
+                 strcmp(expression->call_func->ident_name,
+                        "__builtin_sub_overflow_p") == 0 ||
+                 strcmp(expression->call_func->ident_name,
+                        "__builtin_mul_overflow_p") == 0)) {
+                /* The parser's integer evaluator owns the exact result. */
+                int64_t folded;
+                if (!expr_eval_integer_constant(expression, &folded)) {
+                    return false;
+                }
+                value->type = expression->type ? expression->type : type_int;
+                value->integer_value = folded;
+                value->is_floating = false;
+                return true;
+            }
             if (expression->call_is_new || expression->call_is_delete) {
                 return sema_eval_constexpr_dynamic_call(
                     expression, bindings, &binding_count, value);

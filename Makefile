@@ -255,6 +255,55 @@ $(1)
 endef
 endif
 
+OVERFLOW_P_RUNTIME_SOURCE = ../../libs/libc/overflow_p_runtime.c
+OVERFLOW_P_RUNTIME_X86 = $(TEST_OUT)/compiler-builtins/overflow-p-runtime-x86.o
+OVERFLOW_P_RUNTIME_X64 = $(TEST_OUT)/compiler-builtins/overflow-p-runtime-x64.o
+
+ifeq ($(OS),Windows_NT)
+$(OVERFLOW_P_RUNTIME_X86:.o=-raw.o): $(OVERFLOW_P_RUNTIME_SOURCE)
+	$(call MKDIR_P,$(TEST_OUT)/compiler-builtins)
+	$(CC) -m32 -c -o $@ $<
+$(OVERFLOW_P_RUNTIME_X86): $(OVERFLOW_P_RUNTIME_X86:.o=-raw.o)
+	$(OBJCOPY) --redefine-sym ___rin_builtin_overflow_p_v1=__rin_builtin_overflow_p_v1 $< $@
+$(OVERFLOW_P_RUNTIME_X64): $(OVERFLOW_P_RUNTIME_SOURCE)
+	$(call MKDIR_P,$(TEST_OUT)/compiler-builtins)
+	$(CC) -mabi=sysv -c -o $@ $<
+
+# Same clang/LLD `main` -> `_main` entry workaround as RUN_COMPILER_BUILTINS_X86.
+ifneq ($(findstring clang,$(CC)),)
+define RUN_OVERFLOW_P_X86
+$(CC) -m32 -c -o $(1).obj $(2)
+$(OBJCOPY) --redefine-sym main=_main $(1).obj $(1)-entry.obj
+$(CC) -m32 -nostdlib -no-pie '-Wl,--entry,main' -o $(1) $(1)-entry.obj $(3)
+$(1)
+endef
+else
+define RUN_OVERFLOW_P_X86
+$(CC) -m32 -nostdlib -no-pie '-Wl,--entry,main' -o $(1) $(2) $(3)
+$(1)
+endef
+endif
+define RUN_OVERFLOW_P_X64
+$(CC) -nostdlib -no-pie '-Wl,--entry,main' -o $(1) $(2) $(3)
+$(1)
+endef
+else
+$(OVERFLOW_P_RUNTIME_X86): $(OVERFLOW_P_RUNTIME_SOURCE)
+	$(call MKDIR_P,$(TEST_OUT)/compiler-builtins)
+	$(CC) -m32 -c -o $@ $<
+$(OVERFLOW_P_RUNTIME_X64): $(OVERFLOW_P_RUNTIME_SOURCE)
+	$(call MKDIR_P,$(TEST_OUT)/compiler-builtins)
+	$(CC) -c -o $@ $<
+define RUN_OVERFLOW_P_X86
+$(CC) -m32 -no-pie -o $(1) $(2) $(3)
+$(1)
+endef
+define RUN_OVERFLOW_P_X64
+$(CC) -no-pie -o $(1) $(2) $(3)
+$(1)
+endef
+endif
+
 CXX_HOST_EXCEPTION_RUNTIME = \
 	$(TEST_OUT)/cxx-host-exception-runtime-$(HOST_BUILD_TAG)-x64.o
 CXX_STATIC_REFERENCE_GUARD_RUNTIME = \
@@ -1003,7 +1052,7 @@ CXX_NESTED_STRUCTURAL_UNION_ARRAY_MEMBER_PACK_SYMBOLS = \
 .PHONY: test-c-wide-literals test-wide-literal-rin-format \
 	test-c-numeric-escape-ranges test-cxx-numeric-escape-ranges
 .PHONY: test-utf16-utf32-rin-format
-.PHONY: test-compiler-builtins test-sse1-cvtsi2ss test-sse1-comi-feature-gate
+.PHONY: test-compiler-builtins test-overflow-predicates test-sse1-cvtsi2ss test-sse1-comi-feature-gate
 .PHONY: test-sse2-movntdq-feature-lowering test-sse2-movdqu-load
 .PHONY: test-sse2-conversion-result-types test-sse2-move-epi64
 .PHONY: test-sse2-stream-si64
@@ -22770,7 +22819,22 @@ test-noreturn: $(RCC_TARGET)
 		$(TEST_OUT)/noreturn/invalid-x64.log
 	@echo "Dual-architecture C17 _Noreturn tests completed"
 
-test-compiler-builtins: $(RCC_TARGET) $(RCXX_TARGET) test-floating-math-builtins test-sse1-cvtsi2ss test-sse1-comi-feature-gate test-sse2-movntdq-feature-lowering test-sse2-movdqu-load test-sse2-conversion-result-types test-sse2-move-epi64 test-sse2-stream-si64 test-sse2-partial-load-store test-sse2-mmx-compat
+test-overflow-predicates: $(RCC_TARGET) $(RCXX_TARGET) $(OVERFLOW_P_RUNTIME_X86) $(OVERFLOW_P_RUNTIME_X64)
+	$(call MKDIR_P,$(TEST_OUT)/compiler-builtins)
+	$(RCC_TARGET) --target i686-unknown-rinos -std=c17 -S \
+		-o $(TEST_OUT)/compiler-builtins/overflow-p-c-x86.s tests/overflow_p_builtins.c
+	$(call RUN_OVERFLOW_P_X86,$(TEST_OUT)/compiler-builtins/overflow-p-c-x86,$(TEST_OUT)/compiler-builtins/overflow-p-c-x86.s,$(OVERFLOW_P_RUNTIME_X86))
+	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c17 -S \
+		-o $(TEST_OUT)/compiler-builtins/overflow-p-c-x64.s tests/overflow_p_builtins.c
+	$(call RUN_OVERFLOW_P_X64,$(TEST_OUT)/compiler-builtins/overflow-p-c-x64,$(TEST_OUT)/compiler-builtins/overflow-p-c-x64.s,$(OVERFLOW_P_RUNTIME_X64))
+	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
+		-o $(TEST_OUT)/compiler-builtins/overflow-p-cxx-x86.s tests/overflow_p_builtins.c
+	$(call RUN_OVERFLOW_P_X86,$(TEST_OUT)/compiler-builtins/overflow-p-cxx-x86,$(TEST_OUT)/compiler-builtins/overflow-p-cxx-x86.s,$(OVERFLOW_P_RUNTIME_X86))
+	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
+		-o $(TEST_OUT)/compiler-builtins/overflow-p-cxx-x64.s tests/overflow_p_builtins.c
+	$(call RUN_OVERFLOW_P_X64,$(TEST_OUT)/compiler-builtins/overflow-p-cxx-x64,$(TEST_OUT)/compiler-builtins/overflow-p-cxx-x64.s,$(OVERFLOW_P_RUNTIME_X64))
+
+test-compiler-builtins: $(RCC_TARGET) $(RCXX_TARGET) test-overflow-predicates test-floating-math-builtins test-sse1-cvtsi2ss test-sse1-comi-feature-gate test-sse2-movntdq-feature-lowering test-sse2-movdqu-load test-sse2-conversion-result-types test-sse2-move-epi64 test-sse2-stream-si64 test-sse2-partial-load-store test-sse2-mmx-compat
 	$(call MKDIR_P,$(TEST_OUT)/compiler-builtins)
 	$(RCC_TARGET) --target i686-unknown-rinos -std=c17 -S \
 		-o $(TEST_OUT)/compiler-builtins/c-x86.s tests/compiler_builtins.c

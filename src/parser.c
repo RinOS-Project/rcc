@@ -1600,16 +1600,16 @@ static bool eval_integer_constant_typed(Expr* expr,
                 return false;
             }
             result_type = third->expr->type;
+            /* Operand types come from the evaluated constant: sema may not
+             * have assigned expr->type for unary/binary operands yet. */
             if (!result_type || !type_is_integer(result_type) ||
                 result_type->size <= 0 || result_type->size > 8 ||
-                !type_is_integer(first->expr->type) ||
-                first->expr->type->size <= 0 ||
-                first->expr->type->size > 8 ||
-                !type_is_integer(second->expr->type) ||
-                second->expr->type->size <= 0 ||
-                second->expr->type->size > 8 ||
                 !eval_integer_constant_typed(first->expr, &left_value) ||
-                !eval_integer_constant_typed(second->expr, &right_value)) {
+                !eval_integer_constant_typed(second->expr, &right_value) ||
+                !left_value.type || !type_is_integer(left_value.type) ||
+                left_value.type->size <= 0 || left_value.type->size > 8 ||
+                !right_value.type || !type_is_integer(right_value.type) ||
+                right_value.type->size <= 0 || right_value.type->size > 8) {
                 return false;
             }
             precision = third->expr->member_field &&
