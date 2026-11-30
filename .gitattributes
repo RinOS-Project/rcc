@@ -1,3 +1,4 @@
 * text=auto
+tests/run_cxx20_coroutine*.sh text eol=lf
 
 *.patch text eol=lf whitespace=-blank-at-eol
