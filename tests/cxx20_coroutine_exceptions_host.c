@@ -11,6 +11,7 @@ extern int rcc_coroutine_exception_protocol_stage;
 extern int rcc_coroutine_exception_throw_from_awaiter_destructor;
 extern int rcc_coroutine_exception_caught_after_suspend;
 extern int rcc_coroutine_exception_awaiter_destroy_count;
+extern int rcc_coroutine_exception_tracked_awaiter_destroy_count;
 extern void* rcc_coroutine_exception_last_frame;
 
 extern void rcc_coroutine_body_throw(void)
@@ -34,6 +35,7 @@ extern void rcc_coroutine_throwing_awaiter_initializer(void)
     __asm__("_Z42rcc_coroutine_throwing_awaiter_initializerv");
 extern void rcc_coroutine_throwing_awaiter_constructor(void)
     __asm__("_Z42rcc_coroutine_throwing_awaiter_constructorv");
+extern void rcc_coroutine_throwing_second_awaiter_initializer(void);
 
 extern void rin_coro_resume(void* frame);
 
@@ -144,5 +146,15 @@ int main(int argc, char** argv)
 
     rcc_coroutine_throwing_awaiter_constructor();
     CHECK(++expected_unhandled == rcc_coroutine_exception_unhandled_count, 31);
+
+    rcc_coroutine_exception_last_frame = NULL;
+    rcc_coroutine_exception_tracked_awaiter_destroy_count = 0;
+    rcc_coroutine_throwing_second_awaiter_initializer();
+    CHECK(rcc_coroutine_exception_last_frame != NULL, 46);
+    CHECK(rcc_coroutine_exception_tracked_awaiter_destroy_count == 0, 47);
+    rin_coro_resume(rcc_coroutine_exception_last_frame);
+    rcc_coroutine_exception_last_frame = NULL;
+    CHECK(++expected_unhandled == rcc_coroutine_exception_unhandled_count, 48);
+    CHECK(rcc_coroutine_exception_tracked_awaiter_destroy_count == 1, 49);
     return 0;
 }

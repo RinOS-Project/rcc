@@ -18,6 +18,7 @@ int rcc_coroutine_exception_payload_destroy_count;
 int rcc_coroutine_exception_protocol_stage;
 int rcc_coroutine_exception_throw_from_awaiter_destructor;
 int rcc_coroutine_exception_awaiter_destroy_count;
+int rcc_coroutine_exception_tracked_awaiter_destroy_count;
 int rcc_coroutine_exception_caught_after_suspend;
 void* rcc_coroutine_exception_last_frame;
 }
@@ -94,6 +95,16 @@ struct rcc_coroutine_exception_payload {
 };
 
 struct rcc_coroutine_exception_throwing_initializer_awaiter {
+    bool await_ready() const noexcept { return false; }
+    template<class Promise>
+    void await_suspend(std::coroutine_handle<Promise>) const noexcept {}
+    void await_resume() const noexcept {}
+};
+
+struct rcc_coroutine_exception_tracked_suspending_awaiter {
+    ~rcc_coroutine_exception_tracked_suspending_awaiter() noexcept {
+        ++rcc_coroutine_exception_tracked_awaiter_destroy_count;
+    }
     bool await_ready() const noexcept { return false; }
     template<class Promise>
     void await_suspend(std::coroutine_handle<Promise>) const noexcept {}
@@ -215,5 +226,11 @@ void rcc_coroutine_throwing_awaiter_initializer() {
 
 void rcc_coroutine_throwing_awaiter_constructor() {
     co_await rcc_coroutine_exception_throwing_constructor_awaiter{};
+    co_return;
+}
+
+extern "C" void rcc_coroutine_throwing_second_awaiter_initializer() {
+    (co_await rcc_coroutine_exception_tracked_suspending_awaiter{},
+     co_await rcc_coroutine_exception_make_awaiter());
     co_return;
 }

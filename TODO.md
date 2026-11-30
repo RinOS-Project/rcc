@@ -15292,9 +15292,7 @@ Continue in this order:
       from direct-call and aggregate-constructor awaiter initializers, plus a
       nontrivial body awaiter destructor on a throwing protocol edge. Frame
       state stays inactive until awaiter construction succeeds, and active
-      cleanup flags prevent destroying the same awaiter twice. A multi-await
-      full-expression still requires non-throwing initializers while earlier
-      awaiters remain live.
+      cleanup flags prevent destroying the same awaiter twice.
       Source lowering now reserves one aligned frame spill slot per body await
       and uses those slots to preserve scalar arithmetic operands across nested
       or multiple awaits. The suspended-await fixture covers a nested
@@ -15365,11 +15363,10 @@ Continue in this order:
 - [x] Reject a potentially throwing `final_suspend()` await expression as
       required by C++20. `test-cxx20-coroutine-final-suspend-boundary` checks
       the diagnostic on i686 and x86-64.
-- [ ] Complete the remaining coroutine interaction shapes: throwing
-      initializers while earlier awaiter temporaries remain live in the same
-      multi-await full-expression; throwing cleanup combinations across nested
-      body/final-suspend/destruction paths; and additional nested/multiple-await
-      expression, value, and i686 wide-scalar forms. Finish SDK
+- [ ] Complete the remaining coroutine interaction shapes: throwing cleanup
+      combinations across nested body/final-suspend/destruction paths; and
+      additional nested/multiple-await expression, value, and i686 wide-scalar
+      forms. Finish SDK
       `<coroutine>`/`generator` header integration as well: the current direct
       header compile reaches C++20 constructs in `libcxx/concepts.h` that still
       fail during dependent `decltype` and constrained member parsing. Keep each

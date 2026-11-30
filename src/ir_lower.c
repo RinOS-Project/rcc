@@ -284,6 +284,8 @@ static RccIrLowerValue lower_coroutine_await_expression(
     RccIrLowerWideValue* wide_result);
 static bool lower_coroutine_count_expression_awaits(
     const Expr* expression, size_t* body_await_count);
+static bool lower_coroutine_awaiter_initializer_supported(
+    const CxxCoroutineAwaitPlan* await_plan);
 static bool lower_coroutine_expression_contains_await(
     const Expr* expression);
 static bool lower_coroutine_binary_operands(
@@ -38448,8 +38450,8 @@ static bool lower_coroutine_expression_liveness_supported_impl(
                 expression->cxx_coroutine_await_plan;
             return await_plan &&
                 (!contains_multiple_awaits ||
-                 lower_noexcept_expression(
-                     await_plan->awaiter_initializer)) &&
+                 lower_coroutine_awaiter_initializer_supported(
+                     await_plan)) &&
                 lower_coroutine_expression_liveness_supported_impl(
                     expression->unary_operand, contains_multiple_awaits);
         }
