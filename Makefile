@@ -26797,6 +26797,11 @@ test-verified-dynamic-alloca-probe: $(RCC_TARGET)
 		tests/verified_backend_dynamic_alloca_probe.c \
 		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.log 2>&1
 	$(call CHECK_COUNT,Verified backend:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.log,0)
+	$(RCC_SHELL_TARGET) --target i686-unknown-rinos -std=c17 -O1 -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o1.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o1.log 2>&1
+	$(call CHECK_COUNT,Verified backend:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o1.log,0)
 	$(RCC_SHELL_TARGET) --target i686-unknown-rinos -std=c17 -O2 -v -c \
 		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.ro \
 		tests/verified_backend_dynamic_alloca_probe.c \
@@ -26828,6 +26833,11 @@ test-verified-dynamic-alloca-probe: $(RCC_TARGET)
 		tests/verified_backend_dynamic_alloca_probe.c \
 		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o0.log 2>&1
 	$(call CHECK_COUNT,Verified backend:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o0.log,0)
+	$(RCC_SHELL_TARGET) --target x86_64-unknown-rinos -std=c17 -O1 -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o1.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o1.log 2>&1
+	$(call CHECK_COUNT,Verified backend:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o1.log,0)
 	$(RCC_SHELL_TARGET) --target x86_64-unknown-rinos -std=c17 -O2 -v -c \
 		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o2.ro \
 		tests/verified_backend_dynamic_alloca_probe.c \
@@ -26849,12 +26859,16 @@ test-verified-dynamic-alloca-probe: $(RCC_TARGET)
 		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.ro \
 		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.s
 	$(TEST_OUT)/verified-backend/verified-i686-asm \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o1.ro \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o1.s
+	$(TEST_OUT)/verified-backend/verified-i686-asm \
 		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.ro \
 		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.s
 	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.s)
 	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.s)
 	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.s)
 	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.s)
+	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o1.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o1.s)
 	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.s)
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run \
@@ -26868,6 +26882,8 @@ test-verified-dynamic-alloca-probe: $(RCC_TARGET)
 		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o2.ro
 	$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run --entry \
 		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o0.ro
+	$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run --entry \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o1.ro
 	$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run --entry \
 		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o2.ro
 	@echo "Dynamic alloca stack-probe runtime tests completed"
