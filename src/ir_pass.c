@@ -2567,6 +2567,378 @@ static bool ir_pass_cse_ranges_disjoint(
         second_offset + second_bytes <= first_offset;
 }
 
+static bool ir_pass_cse_instruction_clobbers_memory_range(
+    const RccIrCseContext* context, const RccIrInstruction* instruction,
+    RccIrValue object, uint64_t byte_offset, uint64_t byte_count) {
+    if (!context || !instruction) return true;
+    if (instruction->opcode == RCC_IR_STORE) {
+        RccIrCseMemoryLocation write_location;
+        uint64_t write_bytes;
+        if (instruction->operand_count != 2u ||
+            !ir_pass_cse_memory_location(
+                context, instruction->operands[1], 0u, &write_location) ||
+            !write_location.valid || !write_location.byte_offset_known ||
+            !ir_pass_value_is_unique_object(context, write_location.object)) {
+            return true;
+        }
+        if (write_location.object != object) return false;
+        write_bytes = ir_pass_cse_memory_access_bytes(
+            context, instruction, false);
+        return !ir_pass_cse_ranges_disjoint(
+            write_location.byte_offset, write_bytes,
+            byte_offset, byte_count);
+    }
+    if (instruction->opcode == RCC_IR_ATOMIC_FETCH_ADD ||
+        instruction->opcode == RCC_IR_ATOMIC_EXCHANGE ||
+        instruction->opcode == RCC_IR_ATOMIC_COMPARE_EXCHANGE ||
+        instruction->opcode == RCC_IR_SIGNAL_FENCE ||
+        instruction->opcode == RCC_IR_X86_FENV) {
+        return true;
+    }
+    if (instruction->opcode != RCC_IR_CALL) return false;
+    if (ir_pass_cse_is_memory_copy_call(instruction)) {
+        RccIrCseMemoryLocation destination_location;
+        uint64_t copy_bytes;
+        if (!ir_pass_cse_memory_location(
+                context, instruction->operands[0], 0u,
+                &destination_location) ||
+            !destination_location.valid ||
+            !ir_pass_value_is_unique_object(
+                context, destination_location.object)) {
+            return true;
+        }
+        if (destination_location.object != object) return false;
+        if (!ir_pass_cse_memory_copy_length(
+                context, instruction, &copy_bytes)) {
+            return true;
+        }
+        if (copy_bytes == 0u) return false;
+        return !destination_location.byte_offset_known ||
+            !ir_pass_cse_ranges_disjoint(
+                destination_location.byte_offset, copy_bytes,
+                byte_offset, byte_count);
+    }
+    if (instruction->callee &&
+        strcmp(instruction->callee, "realloc") == 0 &&
+        instruction->operand_count == 2u) {
+        RccIrCseMemoryLocation old_location;
+        if (!ir_pass_cse_memory_location(
+                context, instruction->operands[0], 0u, &old_location) ||
+            !old_location.valid ||
+            !ir_pass_value_is_unique_object(context, old_location.object)) {
+            return true;
+        }
+        return old_location.object == object;
+    }
+    if (instruction->callee &&
+        (strcmp(instruction->callee, "malloc") == 0 ||
+         strcmp(instruction->callee, "calloc") == 0 ||
+         strcmp(instruction->callee, "aligned_alloc") == 0 ||
+         strcmp(instruction->callee, "rin_malloc") == 0)) {
+        return false;
+    }
+    return true;
+}
+
+static bool ir_pass_cse_join_fact_is_unmodified(
+    const RccIrCseContext* context, const bool* path_blocks,
+    size_t join_index, size_t parent_index, RccIrValue object,
+    uint64_t byte_offset, uint64_t byte_count) {
+    if (!context || !path_blocks || object >= context->replacement_count ||
+        byte_count == 0u || byte_count > UINT64_MAX - byte_offset) {
+        return false;
+    }
+    if (context->allocation_size_known[object] &&
+        (byte_offset > context->allocation_sizes[object] ||
+         byte_count > context->allocation_sizes[object] - byte_offset)) {
+        return false;
+    }
+    for (size_t block_index = 0u;
+         block_index < context->block_count; ++block_index) {
+        RccIrInstruction* instruction;
+        if (!path_blocks[block_index] || block_index == parent_index ||
+            block_index == join_index) {
+            continue;
+        }
+        for (instruction = context->blocks[block_index]->first;
+             instruction; instruction = instruction->next) {
+            if (ir_pass_cse_instruction_clobbers_memory_range(
+                    context, instruction, object,
+                    byte_offset, byte_count)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool ir_pass_cse_join_store_matches(
+    const RccIrCseContext* context, const RccIrInstruction* instruction,
+    RccIrValue object, uint64_t byte_offset, uint64_t byte_count,
+    RccIrValue value, const Type* access_type) {
+    RccIrCseMemoryLocation location;
+    return context && instruction && instruction->opcode == RCC_IR_STORE &&
+        instruction->operand_count == 2u &&
+        !instruction->volatile_access && !instruction->union_member_access &&
+        instruction->source_access_type == access_type && access_type &&
+        !access_type->is_volatile && !access_type->is_atomic &&
+        ir_pass_cse_memory_location(
+            context, instruction->operands[1], 0u, &location) &&
+        location.valid && location.byte_offset_known &&
+        location.object == object && location.byte_offset == byte_offset &&
+        ir_pass_value_is_unique_object(context, location.object) &&
+        ir_pass_cse_memory_access_bytes(
+            context, instruction, false) == byte_count &&
+        ir_pass_resolve(
+            context->replacements, context->replacement_count,
+            instruction->operands[0]) == value;
+}
+
+static bool ir_pass_cse_join_predecessor_keeps_store(
+    const RccIrCseContext* context, size_t predecessor_index,
+    RccIrValue object, uint64_t byte_offset, uint64_t byte_count,
+    RccIrValue value, const Type* access_type) {
+    bool stored_matching_value = false;
+    for (RccIrInstruction* instruction =
+             context->blocks[predecessor_index]->first;
+         instruction; instruction = instruction->next) {
+        if (ir_pass_cse_join_store_matches(
+                context, instruction, object, byte_offset, byte_count,
+                value, access_type)) {
+            stored_matching_value = true;
+        } else if (ir_pass_cse_instruction_clobbers_memory_range(
+                       context, instruction, object,
+                       byte_offset, byte_count)) {
+            stored_matching_value = false;
+        }
+    }
+    return stored_matching_value;
+}
+
+static void ir_pass_cse_merge_join_store_facts(
+    RccIrCseContext* context, size_t join_index) {
+    size_t first_predecessor = SIZE_MAX;
+    size_t predecessor_count = 0u;
+    if (!context || !context->predecessors || !context->blocks ||
+        !context->memory_value_facts ||
+        context->memory_value_fact_capacity == 0u ||
+        context->has_union_memory_access || g_opts.cxx_mode) {
+        return;
+    }
+    for (size_t predecessor = 0u;
+         predecessor < context->block_count; ++predecessor) {
+        if (!context->predecessors[
+                join_index * context->block_count + predecessor]) {
+            continue;
+        }
+        if (first_predecessor == SIZE_MAX) first_predecessor = predecessor;
+        ++predecessor_count;
+    }
+    if (predecessor_count < 2u) return;
+
+    for (RccIrInstruction* candidate =
+             context->blocks[first_predecessor]->first;
+         candidate; candidate = candidate->next) {
+        RccIrCseMemoryLocation location;
+        uint64_t byte_count;
+        RccIrValue value;
+        const Type* access_type = candidate->source_access_type;
+        bool common_to_all_predecessors = true;
+        bool overlaps_existing_fact = false;
+        if (candidate->opcode != RCC_IR_STORE ||
+            candidate->operand_count != 2u ||
+            candidate->volatile_access || candidate->union_member_access ||
+            !access_type || access_type->is_volatile ||
+            access_type->is_atomic ||
+            !ir_pass_cse_memory_location(
+                context, candidate->operands[1], 0u, &location) ||
+            !location.valid || !location.byte_offset_known ||
+            !ir_pass_value_is_unique_object(context, location.object) ||
+            (byte_count = ir_pass_cse_memory_access_bytes(
+                 context, candidate, false)) == 0u ||
+            byte_count > UINT64_MAX - location.byte_offset ||
+            (value = ir_pass_resolve(
+                 context->replacements, context->replacement_count,
+                 candidate->operands[0])) >= context->function->value_count ||
+            (context->allocation_size_known[location.object] &&
+             (location.byte_offset >
+                  context->allocation_sizes[location.object] ||
+              byte_count > context->allocation_sizes[location.object] -
+                  location.byte_offset))) {
+            continue;
+        }
+        for (size_t predecessor = 0u;
+             predecessor < context->block_count; ++predecessor) {
+            if (!context->predecessors[
+                    join_index * context->block_count + predecessor]) {
+                continue;
+            }
+            if (!ir_pass_cse_join_predecessor_keeps_store(
+                    context, predecessor, location.object,
+                    location.byte_offset, byte_count, value, access_type)) {
+                common_to_all_predecessors = false;
+                break;
+            }
+        }
+        if (!common_to_all_predecessors) continue;
+        for (size_t index = 0u;
+             index < context->memory_value_fact_count; ++index) {
+            const RccIrCseMemoryValueFact* fact =
+                &context->memory_value_facts[index];
+            if (fact->object != location.object) continue;
+            if (fact->byte_offset == location.byte_offset &&
+                fact->byte_count == byte_count && fact->value == value &&
+                fact->access_type == access_type &&
+                fact->value_byte_offset == 0u) {
+                overlaps_existing_fact = true;
+                break;
+            }
+            if (!ir_pass_cse_ranges_disjoint(
+                    fact->byte_offset, fact->byte_count,
+                    location.byte_offset, byte_count)) {
+                overlaps_existing_fact = true;
+                break;
+            }
+        }
+        if (overlaps_existing_fact) continue;
+        if (context->memory_value_fact_count >=
+            context->memory_value_fact_capacity) {
+            return;
+        }
+        RccIrCseMemoryValueFact* fact = &context->memory_value_facts[
+            context->memory_value_fact_count++];
+        fact->object = location.object;
+        fact->value = value;
+        fact->access_type = access_type;
+        fact->byte_offset = location.byte_offset;
+        fact->byte_count = byte_count;
+        fact->value_byte_offset = 0u;
+    }
+}
+
+static bool ir_pass_cse_filter_facts_at_join(
+    RccIrCseContext* context, size_t join_index) {
+    bool* from_parent = NULL;
+    bool* to_join = NULL;
+    bool* path_blocks = NULL;
+    size_t* queue = NULL;
+    size_t parent_index = SIZE_MAX;
+    size_t retained;
+    size_t head;
+    size_t tail;
+    if (!context || join_index >= context->block_count ||
+        !context->dominator_children || !context->predecessors ||
+        context->block_count == 0u ||
+        context->block_count > SIZE_MAX / sizeof(*queue) ||
+        context->block_count > SIZE_MAX / sizeof(*from_parent)) {
+        return false;
+    }
+    for (size_t candidate = 0u;
+         candidate < context->block_count; ++candidate) {
+        if (context->dominator_children[
+                candidate * context->block_count + join_index]) {
+            if (parent_index != SIZE_MAX) return false;
+            parent_index = candidate;
+        }
+    }
+    if (parent_index == SIZE_MAX) return false;
+    from_parent = rcc_alloc(context->block_count * sizeof(*from_parent));
+    to_join = rcc_alloc(context->block_count * sizeof(*to_join));
+    path_blocks = rcc_alloc(context->block_count * sizeof(*path_blocks));
+    queue = rcc_alloc(context->block_count * sizeof(*queue));
+    if (!from_parent || !to_join || !path_blocks || !queue) goto fail;
+    for (size_t index = 0u; index < context->block_count; ++index) {
+        from_parent[index] = false;
+        to_join[index] = false;
+        path_blocks[index] = false;
+    }
+    head = 0u;
+    tail = 0u;
+    from_parent[parent_index] = true;
+    queue[tail++] = parent_index;
+    while (head < tail) {
+        size_t source = queue[head++];
+        for (size_t target = 0u; target < context->block_count; ++target) {
+            size_t edge = target * context->block_count + source;
+            if (context->predecessors[edge] && !from_parent[target]) {
+                from_parent[target] = true;
+                queue[tail++] = target;
+            }
+        }
+    }
+    head = 0u;
+    tail = 0u;
+    to_join[join_index] = true;
+    queue[tail++] = join_index;
+    while (head < tail) {
+        size_t target = queue[head++];
+        for (size_t predecessor = 0u;
+             predecessor < context->block_count; ++predecessor) {
+            size_t edge = target * context->block_count + predecessor;
+            if (context->predecessors[edge] && !to_join[predecessor]) {
+                to_join[predecessor] = true;
+                queue[tail++] = predecessor;
+            }
+        }
+    }
+    for (size_t index = 0u; index < context->block_count; ++index) {
+        path_blocks[index] = from_parent[index] && to_join[index];
+    }
+
+    retained = 0u;
+    for (size_t index = 0u; index < context->block_store_count; ++index) {
+        RccIrValue address = context->block_stores[index];
+        RccIrCseMemoryLocation location;
+        uint64_t byte_count = context->block_store_byte_counts[address];
+        bool keep = ir_pass_cse_memory_location(
+                context, address, 0u, &location) &&
+            location.valid && location.byte_offset_known &&
+            ir_pass_value_is_unique_object(context, location.object) &&
+            ir_pass_cse_join_fact_is_unmodified(
+                context, path_blocks, join_index, parent_index,
+                location.object, location.byte_offset, byte_count);
+        if (keep) {
+            context->block_stores[retained++] = address;
+            continue;
+        }
+        context->has_stored_values[address] = false;
+        context->pending_stores[address] = NULL;
+        context->block_store_slots[address] = false;
+        context->block_store_instructions[address] = NULL;
+        context->block_store_access_types[address] = NULL;
+        context->block_store_byte_counts[address] = 0u;
+        context->block_store_value_byte_offsets[address] = 0u;
+        context->block_store_is_copy[address] = false;
+    }
+    context->block_store_count = retained;
+    retained = 0u;
+    for (size_t index = 0u; index < context->memory_value_fact_count; ++index) {
+        const RccIrCseMemoryValueFact* fact =
+            &context->memory_value_facts[index];
+        if (ir_pass_cse_join_fact_is_unmodified(
+                context, path_blocks, join_index, parent_index,
+                fact->object, fact->byte_offset, fact->byte_count)) {
+            if (retained != index) {
+                context->memory_value_facts[retained] = *fact;
+            }
+            ++retained;
+        }
+    }
+    context->memory_value_fact_count = retained;
+    ir_pass_cse_merge_join_store_facts(context, join_index);
+    rcc_free(from_parent);
+    rcc_free(to_join);
+    rcc_free(path_blocks);
+    rcc_free(queue);
+    return true;
+fail:
+    rcc_free(from_parent);
+    rcc_free(to_join);
+    rcc_free(path_blocks);
+    rcc_free(queue);
+    return false;
+}
+
 static void ir_pass_cse_invalidate_memory_copy_facts(
     RccIrCseContext* context, const RccIrInstruction* call,
     bool size_known, uint64_t copy_bytes) {
@@ -3510,7 +3882,10 @@ static void ir_pass_common_block(RccIrCseContext* context,
     saved_count = context->available_count;
     saved_load_count = context->block_load_count;
     if (!ir_pass_cse_block_has_single_predecessor(context, block_index)) {
-        ir_pass_clear_block_store_facts(context);
+        if (block_index == 0u ||
+            !ir_pass_cse_filter_facts_at_join(context, block_index)) {
+            ir_pass_clear_block_store_facts(context);
+        }
         if (block_index != 0u) {
             context->restrict_aliasing_valid = false;
         }
@@ -3911,6 +4286,11 @@ static bool ir_pass_common_subexpressions(
     for (index = 0u; index < function->value_count; ++index) {
         RccIrInstruction* allocation = context.value_definitions[index];
         uint64_t allocation_size;
+        if (context.direct_allocas[index] && allocation &&
+            allocation->immediate != 0u) {
+            context.allocation_size_known[index] = true;
+            context.allocation_sizes[index] = allocation->immediate;
+        }
         if (context.fresh_allocations[index] && allocation &&
             ir_pass_cse_allocation_size(
                 &context, allocation, &allocation_size)) {
