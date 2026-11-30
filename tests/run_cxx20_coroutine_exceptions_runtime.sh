@@ -52,6 +52,15 @@ build_and_run() {
             "$status" >&2
         return 1
     fi
+    set +e
+    "$host_binary" destroy-terminate
+    status=$?
+    set -e
+    if [[ "$status" -ne 134 ]]; then
+        printf 'second throwing coroutine destroy cleanup exited with %s, expected 134\n' \
+            "$status" >&2
+        return 1
+    fi
 }
 
 build_and_run i686 "$out/verified-x86.s" -m32

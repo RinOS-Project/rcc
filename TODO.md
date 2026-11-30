@@ -15347,14 +15347,14 @@ Continue in this order:
       bytes. Exception and destroy entry now destroy only fully constructed,
       still-live body awaiters in reverse await-plan order, clearing active
       state before invoking each destructor. Throwing cleanup during exception
-      unwind, final-suspend protocol execution, or coroutine destruction
-      terminates. `unhandled_exception()` now has a nested exception frame: if
+      unwind and final-suspend protocol execution terminates. `unhandled_exception()` now has a nested exception frame: if
       it throws, the coroutine is marked done with no awaiter active and the
       same exception is rethrown to its caller/resumer. These changes pass the
       `test-cxx20-coroutine-exceptions` four-way verified matrix with 50
       functions and zero fallback. The WSL host runtime test executes generated
       x86-64 coroutine code against RinCRT/libcxx and verifies exception and
-      cleanup results; general throwing-destructor shapes remain open.
+      cleanup results; resume-time and final-suspend throwing-cleanup shapes
+      remain open.
 - [x] Execute the coroutine exception paths against the production RinCRT
       bootstrap and libcxx runtime, checking `unhandled_exception()`, caught
       values, exception payload destruction, and live-local cleanup after
@@ -15364,7 +15364,8 @@ Continue in this order:
       required by C++20. `test-cxx20-coroutine-final-suspend-boundary` checks
       the diagnostic on i686 and x86-64.
 - [ ] Complete the remaining coroutine interaction shapes: throwing cleanup
-      combinations across nested body/final-suspend/destruction paths; and
+      combinations during resume-time body exception unwinding and final-suspend
+      protocol execution; and
       additional nested/multiple-await expression, value, and i686 wide-scalar
       forms. Finish SDK
       `<coroutine>`/`generator` header integration as well: the current direct

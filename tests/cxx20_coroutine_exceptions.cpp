@@ -18,7 +18,11 @@ int rcc_coroutine_exception_payload_destroy_count;
 int rcc_coroutine_exception_protocol_stage;
 int rcc_coroutine_exception_throw_from_awaiter_destructor;
 int rcc_coroutine_exception_awaiter_destroy_count;
+int rcc_coroutine_exception_destroy_awaiter_count;
 int rcc_coroutine_exception_tracked_awaiter_destroy_count;
+int rcc_coroutine_exception_destroy_throw_count;
+int rcc_coroutine_exception_destroy_promise_count;
+int rcc_coroutine_exception_throw_from_destroy_awaiter;
 int rcc_coroutine_exception_caught_after_suspend;
 void* rcc_coroutine_exception_last_frame;
 }
@@ -57,7 +61,21 @@ struct rcc_coroutine_exception_throwing_protocol_awaiter {
     }
 };
 
+struct rcc_coroutine_exception_throwing_destroy_awaiter {
+    ~rcc_coroutine_exception_throwing_destroy_awaiter() noexcept(false) {
+        ++rcc_coroutine_exception_destroy_awaiter_count;
+        if (rcc_coroutine_exception_throw_from_destroy_awaiter) throw 89;
+    }
+    bool await_ready() const noexcept { return false; }
+    template<class Promise>
+    void await_suspend(std::coroutine_handle<Promise>) const noexcept {}
+    void await_resume() const noexcept {}
+};
+
 struct rcc_coroutine_exception_promise {
+    ~rcc_coroutine_exception_promise() noexcept {
+        ++rcc_coroutine_exception_destroy_promise_count;
+    }
     void get_return_object() noexcept {
         rcc_coroutine_exception_last_frame =
             rin_coro_handle_from_promise(this);
@@ -84,6 +102,13 @@ struct coroutine_traits {
 struct rcc_coroutine_exception_tracked_local {
     ~rcc_coroutine_exception_tracked_local() noexcept {
         ++rcc_coroutine_exception_local_destroy_count;
+    }
+};
+
+struct rcc_coroutine_exception_throwing_local {
+    ~rcc_coroutine_exception_throwing_local() noexcept(false) {
+        ++rcc_coroutine_exception_destroy_throw_count;
+        throw 123;
     }
 };
 
@@ -232,5 +257,25 @@ void rcc_coroutine_throwing_awaiter_constructor() {
 extern "C" void rcc_coroutine_throwing_second_awaiter_initializer() {
     (co_await rcc_coroutine_exception_tracked_suspending_awaiter{},
      co_await rcc_coroutine_exception_make_awaiter());
+    co_return;
+}
+
+extern "C" void rcc_coroutine_destroy_throwing_local() {
+    rcc_coroutine_exception_tracked_local earlier{};
+    rcc_coroutine_exception_throwing_local later{};
+    co_await rcc_coroutine_exception_suspending_awaiter{};
+    co_return;
+}
+
+extern "C" void rcc_coroutine_destroy_throwing_awaiter() {
+    rcc_coroutine_exception_tracked_local earlier{};
+    co_await rcc_coroutine_exception_throwing_destroy_awaiter{};
+    co_return;
+}
+
+extern "C" void rcc_coroutine_destroy_multiple_throwing_locals() {
+    rcc_coroutine_exception_throwing_local earlier{};
+    rcc_coroutine_exception_throwing_local later{};
+    co_await rcc_coroutine_exception_suspending_awaiter{};
     co_return;
 }

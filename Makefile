@@ -4632,7 +4632,7 @@ test-cxx20-coroutine-exceptions: $(RCXX_TARGET) \
 	test-cxx20-coroutine-exceptions-runtime \
 	test-cxx20-coroutine-expression-spills
 	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-exceptions)
-	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-exceptions,cxx20_coroutine_exceptions.cpp,69)
+	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-exceptions,cxx20_coroutine_exceptions.cpp,84)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z24rcc_coroutine_body_throwv_resume,$(TEST_OUT)/cxx20-coroutine-exceptions/verified-x86.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z24rcc_coroutine_body_throwv_destroy,$(TEST_OUT)/cxx20-coroutine-exceptions/verified-x64.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z31rcc_coroutine_initializer_throwv_resume,$(TEST_OUT)/cxx20-coroutine-exceptions/verified-x64.ro)
@@ -4667,7 +4667,7 @@ test-cxx20-coroutine-exceptions-runtime: $(RCXX_TARGET) \
 		-o $(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.ro \
 		tests/cxx20_coroutine_exceptions.cpp \
 		>$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.log
-	$(GREP) -F -q 'Verified backend: 69 function(s) emitted' \
+	$(GREP) -F -q 'Verified backend: 84 function(s) emitted' \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.log
 	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.log,0)
 	$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-backend-asm$(EXE_SUFFIX) \
@@ -4678,7 +4678,7 @@ test-cxx20-coroutine-exceptions-runtime: $(RCXX_TARGET) \
 		-o $(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.ro \
 		tests/cxx20_coroutine_exceptions.cpp \
 		>$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.log
-	$(GREP) -F -q 'Verified backend: 69 function(s) emitted' \
+	$(GREP) -F -q 'Verified backend: 84 function(s) emitted' \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.log
 	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.log,0)
 	$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-backend-asm$(EXE_SUFFIX) \

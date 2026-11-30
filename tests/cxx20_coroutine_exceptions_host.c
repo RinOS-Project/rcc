@@ -1,17 +1,41 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
+
+#if defined(__x86_64__)
+typedef long RinTestJumpBuffer[8];
+#elif defined(__i386__)
+typedef long RinTestJumpBuffer[6];
+#else
+#error "coroutine exception host test supports x86 and x86-64 only"
+#endif
+
+typedef struct RinTestCppExceptionFrame {
+    RinTestJumpBuffer env;
+    struct RinTestCppExceptionFrame* previous;
+    uintptr_t value;
+    uintptr_t type;
+    void* cleanup_top;
+} RinTestCppExceptionFrame;
+
+extern void rin_cpp_exception_install(RinTestCppExceptionFrame* frame);
+extern int setjmp(void* env) __attribute__((returns_twice));
 
 extern int rcc_coroutine_exception_unhandled_count;
 extern int rcc_coroutine_exception_caught_value;
 extern int rcc_coroutine_exception_local_destroy_count;
 extern int rcc_coroutine_exception_payload_destroy_count;
+extern int rcc_coroutine_exception_destroy_promise_count;
+extern int rcc_coroutine_exception_destroy_awaiter_count;
+extern int rcc_coroutine_exception_throw_from_destroy_awaiter;
 extern int rcc_coroutine_exception_protocol_stage;
 extern int rcc_coroutine_exception_throw_from_awaiter_destructor;
 extern int rcc_coroutine_exception_caught_after_suspend;
 extern int rcc_coroutine_exception_awaiter_destroy_count;
 extern int rcc_coroutine_exception_tracked_awaiter_destroy_count;
+extern int rcc_coroutine_exception_destroy_throw_count;
 extern void* rcc_coroutine_exception_last_frame;
 
 extern void rcc_coroutine_body_throw(void)
@@ -36,8 +60,12 @@ extern void rcc_coroutine_throwing_awaiter_initializer(void)
 extern void rcc_coroutine_throwing_awaiter_constructor(void)
     __asm__("_Z42rcc_coroutine_throwing_awaiter_constructorv");
 extern void rcc_coroutine_throwing_second_awaiter_initializer(void);
+extern void rcc_coroutine_destroy_throwing_local(void);
+extern void rcc_coroutine_destroy_throwing_awaiter(void);
+extern void rcc_coroutine_destroy_multiple_throwing_locals(void);
 
 extern void rin_coro_resume(void* frame);
+extern void rin_coro_destroy(void* frame);
 
 #define CHECK(condition, failure_code) \
     do { if (!(condition)) return (failure_code); } while (0)
@@ -56,10 +84,21 @@ int main(int argc, char** argv)
     rcc_coroutine_exception_caught_value = 0;
     rcc_coroutine_exception_local_destroy_count = 0;
     rcc_coroutine_exception_payload_destroy_count = 0;
+    rcc_coroutine_exception_destroy_promise_count = 0;
+    rcc_coroutine_exception_destroy_awaiter_count = 0;
+    rcc_coroutine_exception_throw_from_destroy_awaiter = 0;
     rcc_coroutine_exception_protocol_stage = 0;
     rcc_coroutine_exception_throw_from_awaiter_destructor = 0;
     rcc_coroutine_exception_awaiter_destroy_count = 0;
+    rcc_coroutine_exception_destroy_throw_count = 0;
     rcc_coroutine_exception_last_frame = NULL;
+
+    if (argc > 1 && argv && argv[1] && argv[1][0] == 'd') {
+        rcc_coroutine_destroy_multiple_throwing_locals();
+        if (rcc_coroutine_exception_last_frame == NULL) return 97;
+        rin_coro_destroy(rcc_coroutine_exception_last_frame);
+        return 98;
+    }
 
     rcc_coroutine_body_throw();
     CHECK(++expected_unhandled == rcc_coroutine_exception_unhandled_count, 11);
@@ -156,5 +195,49 @@ int main(int argc, char** argv)
     rcc_coroutine_exception_last_frame = NULL;
     CHECK(++expected_unhandled == rcc_coroutine_exception_unhandled_count, 48);
     CHECK(rcc_coroutine_exception_tracked_awaiter_destroy_count == 1, 49);
+
+    rcc_coroutine_exception_last_frame = NULL;
+    rcc_coroutine_exception_local_destroy_count = 0;
+    rcc_coroutine_exception_destroy_throw_count = 0;
+    rcc_coroutine_exception_destroy_promise_count = 0;
+    rcc_coroutine_destroy_throwing_local();
+    CHECK(rcc_coroutine_exception_last_frame != NULL, 50);
+    {
+        RinTestCppExceptionFrame frame;
+        memset(&frame, 0, sizeof(frame));
+        rin_cpp_exception_install(&frame);
+        if (setjmp(frame.env) == 0) {
+            rin_coro_destroy(rcc_coroutine_exception_last_frame);
+            return 51;
+        }
+        CHECK(frame.value == 123u, 52);
+    }
+    rcc_coroutine_exception_last_frame = NULL;
+    CHECK(rcc_coroutine_exception_destroy_throw_count == 1, 53);
+    CHECK(rcc_coroutine_exception_local_destroy_count == 1, 54);
+    CHECK(rcc_coroutine_exception_destroy_promise_count == 1, 55);
+
+    rcc_coroutine_exception_last_frame = NULL;
+    rcc_coroutine_exception_local_destroy_count = 0;
+    rcc_coroutine_exception_destroy_promise_count = 0;
+    rcc_coroutine_exception_destroy_awaiter_count = 0;
+    rcc_coroutine_exception_throw_from_destroy_awaiter = 1;
+    rcc_coroutine_destroy_throwing_awaiter();
+    CHECK(rcc_coroutine_exception_last_frame != NULL, 56);
+    {
+        RinTestCppExceptionFrame frame;
+        memset(&frame, 0, sizeof(frame));
+        rin_cpp_exception_install(&frame);
+        if (setjmp(frame.env) == 0) {
+            rin_coro_destroy(rcc_coroutine_exception_last_frame);
+            return 57;
+        }
+        CHECK(frame.value == 89u, 58);
+    }
+    rcc_coroutine_exception_last_frame = NULL;
+    rcc_coroutine_exception_throw_from_destroy_awaiter = 0;
+    CHECK(rcc_coroutine_exception_destroy_awaiter_count == 1, 59);
+    CHECK(rcc_coroutine_exception_local_destroy_count == 1, 60);
+    CHECK(rcc_coroutine_exception_destroy_promise_count == 1, 61);
     return 0;
 }

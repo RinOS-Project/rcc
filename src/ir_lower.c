@@ -39993,7 +39993,11 @@ static bool lower_coroutine_emit_destroy_awaiter_dispatch(
         }
         context->current = cleanup_block;
         context->terminated = false;
-        if (!lower_coroutine_emit_awaiter_cleanup(context, await_plan) ||
+        /* State-only awaiters have no per-object active byte.  Clear their
+         * dispatch state before invoking a destructor so a destroy pass can
+         * be resumed after that destructor throws without invoking it twice. */
+        if (!lower_coroutine_set_state(context, UINT32_MAX) ||
+            !lower_coroutine_emit_awaiter_cleanup(context, await_plan) ||
             !lower_branch(context, cleanup_done->id)) {
             return false;
         }
@@ -40104,13 +40108,120 @@ static bool lower_coroutine_emit_destroy_function(
         ? declaration->func_coroutine_promise_object : NULL;
     RccIrLowerContext context;
     RccIrBlock* entry = rcc_ir_block_add(function, "entry");
+    RccIrBlock* cleanup = rcc_ir_block_add(
+        function, "coroutine.destroy.cleanup");
+    RccIrBlock* cleanup_exception = rcc_ir_block_add(
+        function, "coroutine.destroy.cleanup.exception");
+    RccIrInstruction* exception_storage;
+    RccIrInstruction* promise_cleanup_storage = NULL;
+    RccIrLowerValue exception_frame;
+    RccIrLowerValue promise_cleanup_active = lower_invalid_value();
+    RccIrLowerValue setjmp_result;
+    RccIrLowerValue exception_condition;
+    RccIrBlockId targets[2];
     bool success = false;
-    if (!entry) return false;
+    if (!entry || !cleanup || !cleanup_exception) return false;
     lower_coroutine_initialize_generated_context(
         &context, module, function, declaration, entry);
     if (!lower_coroutine_bind_frame_fields(&context, declaration)) {
         goto done;
     }
+    exception_storage = lower_append(
+        &context, RCC_IR_ALLOCA, rcc_ir_type_pointer(0u),
+        NULL, 0u, NULL, 0u);
+    if (!exception_storage) goto done;
+    rcc_ir_set_immediate(
+        exception_storage,
+        (uint64_t)(g_opts.target_arch == ARCH_X64 ? 96u : 40u));
+    exception_storage->alignment = (uint32_t)(
+        g_opts.target_arch == ARCH_X64 ? 8u : 4u);
+    exception_frame = lower_value(
+        exception_storage->result, rcc_ir_type_pointer(0u), true);
+    if (!exception_frame.valid) goto done;
+    if (promise && promise->var_cleanups) {
+        RccIrLowerValue active;
+        RccIrLowerValue one = lower_integer_constant(
+            &context, rcc_ir_type_integer(8u), true, 1u);
+        promise_cleanup_storage = lower_append(
+            &context, RCC_IR_ALLOCA, rcc_ir_type_pointer(0u),
+            NULL, 0u, NULL, 0u);
+        if (!promise_cleanup_storage || !one.valid) goto done;
+        rcc_ir_set_immediate(promise_cleanup_storage, 1u);
+        promise_cleanup_storage->alignment = 1u;
+        active = lower_value(
+            promise_cleanup_storage->result, rcc_ir_type_pointer(0u), true);
+        if (!active.valid || !lower_store_address(&context, active, one)) {
+            goto done;
+        }
+        promise_cleanup_active = active;
+    }
+    {
+        RccIrValue operand = exception_frame.value;
+        (void)lower_cxx_runtime_call(
+            &context, "rin_cpp_exception_install", rcc_ir_type_void(),
+            &operand, 1u);
+        setjmp_result = lower_cxx_runtime_call(
+            &context, "setjmp", lower_cxx_exception_word_type(),
+            &operand, 1u);
+    }
+    exception_condition = lower_truth(&context, setjmp_result);
+    if (context.unsupported || !exception_condition.valid) goto done;
+    targets[0] = cleanup_exception->id;
+    targets[1] = cleanup->id;
+    if (!lower_append(&context, RCC_IR_COND_BRANCH, rcc_ir_type_void(),
+                      &exception_condition.value, 1u, targets, 2u)) {
+        goto done;
+    }
+    context.terminated = true;
+
+    context.current = cleanup;
+    context.terminated = false;
+    if (context.unsupported ||
+        !lower_coroutine_emit_destroy_awaiter_dispatch(
+            &context, declaration) ||
+        !lower_coroutine_emit_destroy_local_cleanups(
+            &context, declaration)) {
+        if (error && error_size != 0u && error[0] == '\0') {
+            snprintf(error, error_size,
+                     "coroutine destroy function lowering failed");
+        }
+        goto done;
+    }
+    if (promise_cleanup_active.valid) {
+        RccIrLowerValue inactive = lower_integer_constant(
+            &context, rcc_ir_type_integer(8u), true, 0u);
+        if (!inactive.valid || !lower_store_address(
+                &context, promise_cleanup_active, inactive) ||
+            !lower_emit_temporary_cleanup_plan_list(
+                &context, promise->var_cleanups, false)) {
+            if (error && error_size != 0u && error[0] == '\0') {
+                snprintf(error, error_size,
+                         "coroutine promise cleanup lowering failed");
+            }
+            goto done;
+        }
+    }
+    if (!lower_cxx_exception_leave(&context, exception_frame) ||
+        !lower_coroutine_emit_deallocation(
+            &context, declaration->func_coroutine_lowering_plan) ||
+        !lower_append(&context, RCC_IR_RETURN, rcc_ir_type_void(),
+                      NULL, 0u, NULL, 0u)) {
+        if (error && error_size != 0u && error[0] == '\0') {
+            snprintf(error, error_size,
+                     "coroutine destroy function lowering failed");
+        }
+        goto done;
+    }
+    context.terminated = true;
+
+    /* The first throwing destructor transfers its exception into the frame
+     * above.  Active bytes and state-only awaiter dispatch are cleared before
+     * each call, so rerun only the remaining awaiter/local cleanups.  A second
+     * exception during this unwind correctly terminates.  Promise cleanup is
+     * intentionally not repeated if it was the original throw site. */
+    context.current = cleanup_exception;
+    context.terminated = false;
+    context.active_exception_frame = RCC_IR_VALUE_NONE;
     (void)lower_cxx_runtime_call(
         &context, "rin_cpp_exception_terminate_scope_begin",
         rcc_ir_type_void(), NULL, 0u);
@@ -40118,28 +40229,75 @@ static bool lower_coroutine_emit_destroy_function(
         !lower_coroutine_emit_destroy_awaiter_dispatch(
             &context, declaration) ||
         !lower_coroutine_emit_destroy_local_cleanups(
-            &context, declaration) ||
-        (promise && promise->var_cleanups &&
-         !lower_emit_temporary_cleanup_plan_list(
-             &context, promise->var_cleanups, false)) ||
-        !lower_coroutine_emit_deallocation(
+            &context, declaration)) {
+        if (error && error_size != 0u && error[0] == '\0') {
+            snprintf(error, error_size,
+                     "coroutine destroy cleanup after exception failed");
+        }
+        goto done;
+    }
+    if (promise_cleanup_active.valid) {
+        RccIrInstruction* active_load = lower_append(
+            &context, RCC_IR_LOAD, rcc_ir_type_integer(8u),
+            &promise_cleanup_active.value, 1u, NULL, 0u);
+        RccIrLowerValue zero = lower_integer_constant(
+            &context, rcc_ir_type_integer(8u), true, 0u);
+        RccIrValue operands[2];
+        RccIrInstruction* is_active;
+        RccIrBlock* promise_cleanup = rcc_ir_block_add(
+            function, "coroutine.destroy.promise.cleanup");
+        RccIrBlock* promise_cleanup_done = rcc_ir_block_add(
+            function, "coroutine.destroy.promise.cleanup.done");
+        if (!active_load || !zero.valid || !promise_cleanup ||
+            !promise_cleanup_done) {
+            goto done;
+        }
+        operands[0] = active_load->result;
+        operands[1] = zero.value;
+        is_active = lower_append(
+            &context, RCC_IR_ICMP, rcc_ir_type_integer(1u),
+            operands, 2u, NULL, 0u);
+        if (!is_active) goto done;
+        rcc_ir_set_predicate(is_active, RCC_IR_ICMP_NE);
+        targets[0] = promise_cleanup->id;
+        targets[1] = promise_cleanup_done->id;
+        if (!lower_append(&context, RCC_IR_COND_BRANCH, rcc_ir_type_void(),
+                          &is_active->result, 1u, targets, 2u)) {
+            goto done;
+        }
+        context.terminated = true;
+        context.current = promise_cleanup;
+        context.terminated = false;
+        if (!lower_store_address(&context, promise_cleanup_active, zero) ||
+            !lower_emit_temporary_cleanup_plan_list(
+                &context, promise->var_cleanups, false) ||
+            !lower_branch(&context, promise_cleanup_done->id)) {
+            goto done;
+        }
+        context.current = promise_cleanup_done;
+        context.terminated = false;
+    }
+    if (!lower_coroutine_emit_deallocation(
             &context, declaration->func_coroutine_lowering_plan)) {
         if (error && error_size != 0u && error[0] == '\0') {
             snprintf(error, error_size,
-                     "coroutine destroy function lowering failed");
+                     "coroutine destroy frame deallocation lowering failed");
         }
         goto done;
     }
     (void)lower_cxx_runtime_call(
         &context, "rin_cpp_exception_terminate_scope_end",
         rcc_ir_type_void(), NULL, 0u);
+    if (context.unsupported) goto done;
+    {
+        RccIrValue operand = exception_frame.value;
+        (void)lower_cxx_runtime_call(
+            &context, "rin_cpp_exception_rethrow_frame",
+            rcc_ir_type_void(), &operand, 1u);
+    }
     if (context.unsupported ||
-        !lower_append(&context, RCC_IR_RETURN, rcc_ir_type_void(),
-                      NULL, 0u, NULL, 0u)) {
-        if (error && error_size != 0u && error[0] == '\0') {
-            snprintf(error, error_size,
-                     "coroutine destroy function lowering failed");
-        }
+        !lower_append(&context, RCC_IR_UNREACHABLE,
+                      rcc_ir_type_void(), NULL, 0u, NULL, 0u)) {
         goto done;
     }
     success = true;
