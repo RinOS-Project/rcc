@@ -19781,7 +19781,14 @@ static CxxConstructorInfo* sema_select_cxx_new_constructor_ex(
     }
     if (argument_count < 32) {
         mask = rcc_parser_cxx_constructor_arity_mask(object_type);
-        if ((mask & (UINT32_C(1) << (unsigned)argument_count)) == 0u) {
+        /* Class-template specialization aliases may carry a copied Type whose
+         * parser arity summary has not been attached yet.  A zero mask is
+         * therefore unknown here, not proof that no constructor accepts the
+         * requested arity; the completed CxxClass constructor list below is
+         * the authoritative fallback.  A populated mask remains a safe fast
+         * rejection filter. */
+        if (mask != 0u &&
+            (mask & (UINT32_C(1) << (unsigned)argument_count)) == 0u) {
             return NULL;
         }
     }

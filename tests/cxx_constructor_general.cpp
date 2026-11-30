@@ -59,12 +59,44 @@ public:
         : TemplateBaseInitializerBase(input + sizeof(T)) {}
 };
 
+template<typename T>
+class ExplicitSpecializationBase {
+public:
+    int value;
+
+    ExplicitSpecializationBase() : value(1) {}
+};
+
+template<>
+class ExplicitSpecializationBase<void> {
+public:
+    int value;
+
+    ExplicitSpecializationBase() : value(40) {}
+};
+
+template<typename T>
+class DerivedFromExplicitSpecialization
+    : public ExplicitSpecializationBase<void> {
+public:
+    int own_value;
+
+    explicit DerivedFromExplicitSpecialization(int input)
+        : ExplicitSpecializationBase<void>(), own_value(input) {}
+
+    int total() const {
+        return value + own_value;
+    }
+};
+
 static_assert(__is_constructible(TemplateConstructor, int),
               "constructor-template body does not affect viability");
 static_assert(__is_constructible(TemplateMemberInitializer, int),
               "constructor-template member initializer does not affect viability");
 static_assert(__is_constructible(TemplateBaseInitializerDerived, int),
               "constructor-template base initializer does not affect viability");
+static_assert(__is_constructible(DerivedFromExplicitSpecialization<int>, int),
+              "class-template bases use constructors from explicit specializations");
 
 int main() {
     GeneralConstructor object(3);
@@ -78,6 +110,7 @@ int main() {
     TemplateMemberInitializer member_initializer_char{'A'};
     TemplateBaseInitializerDerived base_initializer{23};
     TemplateBaseInitializerDerived base_initializer_char('A');
+    DerivedFromExplicitSpecialization<int> explicit_specialization_base(2);
     return object.value == 7 && templated.value == 7 &&
                    normalized.value == 9 && parenthesized.value == 6 &&
                    normalized_parenthesized.value == 11 &&
@@ -86,7 +119,8 @@ int main() {
                    member_initializer_parenthesized.value == 21 &&
                    member_initializer_char.value == 66 &&
                    base_initializer.value == 27 &&
-                   base_initializer_char.value == 66
+                   base_initializer_char.value == 66 &&
+                   explicit_specialization_base.total() == 42
         ? 0
         : 1;
 }
