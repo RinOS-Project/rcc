@@ -73,6 +73,25 @@ static int vla_initializer_is_rejected_at_static_scope_only(void) {
     return 0;
 }
 
+/* File-scope initializers follow the same designator, brace-elision, and overwrite rules. */
+static int static_array[6] = { [1] = 10, [3] = 30, [4] = 30 };
+static struct rect static_rect = { 1, 2, 3, 4 };
+static struct rect static_rect_designated = { .origin.x = 5, 6, .size = { 7 } };
+static int static_overwritten[3] = { 1, 2, 3, [1] = 9 };
+static struct point static_point = { 1, 2, .x = 7 };
+static int static_unsized[] = { [4] = 1, 2 };
+
+static int static_initializers_follow_the_same_rules(void) {
+    if (static_array[1] != 10 || static_array[3] != 30 || static_array[4] != 30 || static_array[0] != 0) return 17;
+    if (static_rect.origin.x != 1 || static_rect.size.y != 4) return 18;
+    if (static_rect_designated.origin.x != 5 || static_rect_designated.origin.y != 6) return 19;
+    if (static_rect_designated.size.x != 7 || static_rect_designated.size.y != 0) return 20;
+    if (static_overwritten[1] != 9 || static_overwritten[2] != 3) return 21;
+    if (static_point.x != 7 || static_point.y != 2) return 22;
+    if (sizeof(static_unsized) != 6u * sizeof(int) || static_unsized[5] != 2) return 23;
+    return 0;
+}
+
 int main(void) {
     int result = designator_selects_member();
     if (result) return result;
@@ -90,5 +109,7 @@ int main(void) {
     if (result) return result;
     result = compound_literal_with_designators();
     if (result) return result;
-    return vla_initializer_is_rejected_at_static_scope_only();
+    result = vla_initializer_is_rejected_at_static_scope_only();
+    if (result) return result;
+    return static_initializers_follow_the_same_rules();
 }
