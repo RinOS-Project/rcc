@@ -26214,10 +26214,10 @@ test-ir:
 		tests/ir_test.c $(SRCDIR)/ir.c $(SRCDIR)/utils.c
 	$(CC) $(IR_X86_HOST_FLAGS) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/ir_mem2reg_test-x86 \
 		tests/ir_mem2reg_test.c $(SRCDIR)/ir.c $(SRCDIR)/ir_pass.c \
-		$(SRCDIR)/utils.c
+		$(SRCDIR)/ast.c $(SRCDIR)/utils.c
 	$(CC) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/ir_mem2reg_test-x64 \
 		tests/ir_mem2reg_test.c $(SRCDIR)/ir.c $(SRCDIR)/ir_pass.c \
-		$(SRCDIR)/utils.c
+		$(SRCDIR)/ast.c $(SRCDIR)/utils.c
 	$(CC) $(IR_X86_HOST_FLAGS) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/mir_test-x86 \
 		tests/mir_test.c $(SRCDIR)/ir.c $(SRCDIR)/mir.c \
 		$(SRCDIR)/mir_alloc.c $(SRCDIR)/mir_phi.c \
@@ -26275,6 +26275,7 @@ test-ir-lowering: $(RCC_TARGET)
 	test-verified-atomic-fetch-add \
 	test-verified-atomic-wide-compound \
 	test-verified-vla-local-bound \
+	test-verified-dynamic-alloca-probe \
 	test-verified-builtins test-verified-bitcounts
 
 test-verified-goto: $(RCC_TARGET)
@@ -26564,7 +26565,8 @@ test-verified-atomic-wide-compound: $(RCC_TARGET) $(RLD_TARGET)
 		$(TEST_OUT)/verified-backend/atomic-wide-compound-x64-o2.ro
 	@echo "Verified i686/AMD64 64-bit atomic compound-assignment tests completed"
 
-test-verified-backend: test-verified-atomic-wide-compound
+test-verified-backend: test-verified-atomic-wide-compound \
+	test-verified-dynamic-alloca-probe
 
 .PHONY: test-verified-atomic-aggregate-widths
 test-verified-backend: test-verified-cxx-atomic-floating \
@@ -26742,6 +26744,109 @@ test-verified-vla-local-bound: $(RCC_TARGET)
 	$(TEST_OUT)/verified-backend/vla-local-bound-run --entry \
 		$(TEST_OUT)/verified-backend/vla-sizeof-bound-x64-o2.ro
 	@echo "Verified VLA local-bound optimization tests completed"
+
+test-verified-dynamic-alloca-probe: $(RCC_TARGET)
+	$(call MKDIR_P,$(TEST_OUT)/verified-backend)
+	$(RCC_SHELL_TARGET) --target i686-unknown-rinos -std=c17 -O0 -fverified-backend -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.log 2>&1
+	$(GREP) -F -q 'Verified backend: 5 function(s) emitted' \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.log,0)
+	$(RCC_SHELL_TARGET) --target i686-unknown-rinos -std=c17 -O1 -fverified-backend -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.log 2>&1
+	$(GREP) -F -q 'Verified backend: 5 function(s) emitted' \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.log,0)
+	$(RCC_SHELL_TARGET) --target i686-unknown-rinos -std=c17 -O2 -fverified-backend -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.log 2>&1
+	$(GREP) -F -q 'Verified backend: 5 function(s) emitted' \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.log,0)
+	$(RCC_SHELL_TARGET) --target i686-unknown-rinos -std=c17 -O0 -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.log 2>&1
+	$(call CHECK_COUNT,Verified backend:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.log,0)
+	$(RCC_SHELL_TARGET) --target i686-unknown-rinos -std=c17 -O2 -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.log 2>&1
+	$(call CHECK_COUNT,Verified backend:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.log,0)
+	$(RCC_SHELL_TARGET) --target x86_64-unknown-rinos -std=c17 -O0 -fverified-backend -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o0.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o0.log 2>&1
+	$(GREP) -F -q 'Verified backend: 5 function(s) emitted' \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o0.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o0.log,0)
+	$(RCC_SHELL_TARGET) --target x86_64-unknown-rinos -std=c17 -O1 -fverified-backend -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o1.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o1.log 2>&1
+	$(GREP) -F -q 'Verified backend: 5 function(s) emitted' \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o1.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o1.log,0)
+	$(RCC_SHELL_TARGET) --target x86_64-unknown-rinos -std=c17 -O2 -fverified-backend -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o2.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o2.log 2>&1
+	$(GREP) -F -q 'Verified backend: 5 function(s) emitted' \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o2.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o2.log,0)
+	$(RCC_SHELL_TARGET) --target x86_64-unknown-rinos -std=c17 -O0 -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o0.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o0.log 2>&1
+	$(call CHECK_COUNT,Verified backend:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o0.log,0)
+	$(RCC_SHELL_TARGET) --target x86_64-unknown-rinos -std=c17 -O2 -v -c \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o2.ro \
+		tests/verified_backend_dynamic_alloca_probe.c \
+		>$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o2.log 2>&1
+	$(call CHECK_COUNT,Verified backend:,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o2.log,0)
+	$(CC) $(CFLAGS) -I$(INCDIR) \
+		-o $(TEST_OUT)/verified-backend/verified-i686-asm \
+		tests/verified_backend_i686_asm.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c
+	$(TEST_OUT)/verified-backend/verified-i686-asm \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.ro \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.s
+	$(TEST_OUT)/verified-backend/verified-i686-asm \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.ro \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.s
+	$(TEST_OUT)/verified-backend/verified-i686-asm \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.ro \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.s
+	$(TEST_OUT)/verified-backend/verified-i686-asm \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.ro \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.s
+	$(TEST_OUT)/verified-backend/verified-i686-asm \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.ro \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.s
+	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o0.s)
+	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o1.s)
+	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x86-o2.s)
+	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o0.s)
+	$(call RUN_COMPILER_BUILTINS_X86,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.exe,$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x86-o2.s)
+	$(CC) $(CFLAGS) -I$(INCDIR) \
+		-o $(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run \
+		tests/verified_backend_goto_test.c $(SRCDIR)/emit_ro.c \
+		$(SRCDIR)/utils.c -lm
+	$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run --entry \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o0.ro
+	$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run --entry \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o1.ro
+	$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run --entry \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-o2.ro
+	$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run --entry \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o0.ro
+	$(TEST_OUT)/verified-backend/dynamic-alloca-probe-x64-run --entry \
+		$(TEST_OUT)/verified-backend/dynamic-alloca-probe-classic-x64-o2.ro
+	@echo "Dynamic alloca stack-probe runtime tests completed"
 
 test-verified-builtins: $(RCC_TARGET) $(RCXX_TARGET)
 	$(call MKDIR_P,$(TEST_OUT)/verified-backend)
