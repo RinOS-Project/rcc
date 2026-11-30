@@ -41584,6 +41584,70 @@ static bool sema_cxx_coroutine_frame_align(size_t value, size_t alignment,
     return true;
 }
 
+static bool sema_cxx_coroutine_layout_try_frames(
+    Stmt* statement, size_t* cursor) {
+    if (!statement || !cursor) return true;
+    switch (statement->kind) {
+        case STMT_BLOCK:
+            for (StmtList* item = statement->block_stmts;
+                 item; item = item->next) {
+                if (!sema_cxx_coroutine_layout_try_frames(
+                        item->stmt, cursor)) return false;
+            }
+            return true;
+        case STMT_IF:
+            return sema_cxx_coroutine_layout_try_frames(
+                       statement->if_then, cursor) &&
+                sema_cxx_coroutine_layout_try_frames(
+                    statement->if_else, cursor);
+        case STMT_WHILE:
+        case STMT_DO:
+            return sema_cxx_coroutine_layout_try_frames(
+                statement->while_body, cursor);
+        case STMT_FOR:
+            return sema_cxx_coroutine_layout_try_frames(
+                       statement->for_init, cursor) &&
+                sema_cxx_coroutine_layout_try_frames(
+                    statement->for_body, cursor);
+        case STMT_SWITCH:
+            return sema_cxx_coroutine_layout_try_frames(
+                statement->switch_body, cursor);
+        case STMT_CASE:
+            return sema_cxx_coroutine_layout_try_frames(
+                statement->case_stmt, cursor);
+        case STMT_DEFAULT:
+            return sema_cxx_coroutine_layout_try_frames(
+                statement->default_stmt, cursor);
+        case STMT_LABEL:
+            return sema_cxx_coroutine_layout_try_frames(
+                statement->label_stmt, cursor);
+        case STMT_TRY: {
+            size_t frame_offset;
+            if (statement->try_frame_size <= 0 ||
+                !sema_cxx_coroutine_frame_align(
+                    *cursor, RIN_CXX_CORO_FRAME_ALIGNMENT,
+                    &frame_offset) ||
+                (size_t)statement->try_frame_size >
+                    SIZE_MAX - frame_offset) {
+                return false;
+            }
+            statement->try_coroutine_frame_offset = frame_offset;
+            statement->try_coroutine_frame_offset_valid = true;
+            *cursor = frame_offset + (size_t)statement->try_frame_size;
+            if (!sema_cxx_coroutine_layout_try_frames(
+                    statement->try_body, cursor)) return false;
+            for (CxxCatch* handler = statement->try_catches;
+                 handler; handler = handler->next) {
+                if (!sema_cxx_coroutine_layout_try_frames(
+                        handler->body, cursor)) return false;
+            }
+            return true;
+        }
+        default:
+            return true;
+    }
+}
+
 static bool sema_cxx_coroutine_set_allocation_size(
     CxxCoroutineLoweringPlan* plan, size_t frame_size) {
     Expr* size_argument;
@@ -41736,6 +41800,8 @@ static bool sema_cxx_coroutine_build_frame_layout(Decl* declaration) {
         cursor = plan->expression_spill_offset +
             plan->expression_spill_size;
     }
+    if (!sema_cxx_coroutine_layout_try_frames(
+            declaration->func_body, &cursor)) return false;
     if (!sema_cxx_coroutine_frame_align(cursor, max_alignment,
                                          &plan->frame_size)) return false;
     /* The current coroutine allocation lookup supports the shared 8-byte ABI

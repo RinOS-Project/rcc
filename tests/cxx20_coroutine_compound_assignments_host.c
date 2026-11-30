@@ -6,6 +6,10 @@ extern int rcc_coroutine_compound_lvalue_results[3];
 extern float rcc_coroutine_compound_float_result;
 extern int rcc_coroutine_compound_pointer_result;
 extern long long rcc_coroutine_compound_wide_results[3];
+extern int rcc_coroutine_compound_narrow_wide_result;
+extern volatile int rcc_coroutine_compound_volatile_value;
+extern _Atomic int rcc_coroutine_compound_atomic_value;
+extern _Complex float rcc_coroutine_compound_complex_value;
 
 extern void rcc_coroutine_compound_add(void);
 extern void rcc_coroutine_compound_subtract(void);
@@ -29,6 +33,10 @@ extern void rcc_coroutine_compound_dereference_add(int* value);
 extern void rcc_coroutine_compound_wide_add(void);
 extern void rcc_coroutine_compound_wide_xor(void);
 extern void rcc_coroutine_compound_wide_left_shift(void);
+extern void rcc_coroutine_compound_narrow_wide_rhs(void);
+extern void rcc_coroutine_compound_volatile_add(void);
+extern void rcc_coroutine_compound_atomic_add(void);
+extern void rcc_coroutine_compound_complex_add(void);
 extern void rin_coro_resume(void* frame);
 extern void rin_coro_destroy(void* frame);
 
@@ -126,5 +134,33 @@ int main(void)
     status = finish_one_coroutine();
     CHECK(status == 0, 39);
     CHECK(rcc_coroutine_compound_wide_results[2] == 56, 40);
+
+    rcc_coroutine_compound_narrow_wide_result = -1;
+    rcc_coroutine_compound_narrow_wide_rhs();
+    status = finish_one_coroutine();
+    CHECK(status == 0, 47);
+    CHECK(rcc_coroutine_compound_narrow_wide_result == 12, 48);
+
+    rcc_coroutine_compound_volatile_value = 11;
+    rcc_coroutine_compound_volatile_add();
+    status = finish_one_coroutine();
+    CHECK(status == 0, 49);
+    CHECK(rcc_coroutine_compound_volatile_value == 16, 50);
+
+    __atomic_store_n(&rcc_coroutine_compound_atomic_value, 13,
+                     __ATOMIC_SEQ_CST);
+    rcc_coroutine_compound_atomic_add();
+    status = finish_one_coroutine();
+    CHECK(status == 0, 51);
+    CHECK(__atomic_load_n(&rcc_coroutine_compound_atomic_value,
+                          __ATOMIC_SEQ_CST) == 20, 52);
+
+    __real__ rcc_coroutine_compound_complex_value = 1.5f;
+    __imag__ rcc_coroutine_compound_complex_value = -3.0f;
+    rcc_coroutine_compound_complex_add();
+    status = finish_one_coroutine();
+    CHECK(status == 0, 53);
+    CHECK(__real__ rcc_coroutine_compound_complex_value == 3.75f &&
+          __imag__ rcc_coroutine_compound_complex_value == -3.0f, 54);
     return 0;
 }

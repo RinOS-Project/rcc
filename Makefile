@@ -581,6 +581,7 @@ BOOTSTRAP_RUNTIME_FUNCTIONS = __errno_location __rin_stderr _exit atexit atoi ge
                               strtol strtoul strtoll strtoull tolower vfprintf vsnprintf waitpid setjmp longjmp \
                               time gmtime localtime \
                               rin_cpp_exception_install rin_cpp_exception_leave \
+                              rin_cpp_exception_discard \
                               rin_cpp_exception_throw rin_cpp_exception_rethrow \
                               rin_cpp_exception_throw_object \
                               rin_cpp_exception_throw_object_with_cleanup \
@@ -593,7 +594,9 @@ BOOTSTRAP_RUNTIME_FUNCTIONS = __errno_location __rin_stderr _exit atexit atoi ge
                               rin_cpp_exception_frame_cleanup \
                               rin_cpp_exception_release_frame_with_cleanup \
                               rin_cpp_exception_register_cleanup \
+                              rin_cpp_exception_register_current_coroutine_cleanup \
                               rin_cpp_exception_unregister_cleanup \
+                              rin_cpp_exception_unregister_current_coroutine_cleanup \
                               rin_cpp_exception_unwind_cleanups
 BOOTSTRAP_RUNTIME_IMPORTS = $(foreach symbol,$(BOOTSTRAP_RUNTIME_FUNCTIONS),\
                               --import $(symbol)=rincrt.rll@function)
@@ -1512,6 +1515,7 @@ CXX_REGRESSION_TARGETS = \
 	test-cxx-class-template-forward-definition \
 	test-cxx20-coroutine-eager \
 	test-cxx20-coroutine-final-suspend-bool \
+	test-cxx20-coroutine-final-suspend-forms \
 	test-cxx20-coroutine-exceptions \
 	test-cxx20-coroutine-compound-assignments \
 	test-cxx20-coroutine-suspended-awaits \
@@ -1521,6 +1525,7 @@ CXX_REGRESSION_TARGETS = \
 	test-cxx20-coroutine-awaiter-lifetime \
 	test-cxx20-coroutine-local-lifetime \
 	test-cxx20-coroutine-parameters \
+	test-cxx20-coroutine-reference-lifetimes \
 	test-cxx20-coroutine-handle-transfer \
 	test-cxx-named-concepts \
 	test-cxx-alias-templates \
@@ -4522,15 +4527,98 @@ test-cxx20-coroutine-eager: $(RCXX_TARGET)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z24rcc_eager_void_coroutinev_destroy,$(TEST_OUT)/cxx20-coroutine-eager/verified-x64.ro)
 	@echo "C++20 eager coroutine verified-backend tests completed"
 
-.PHONY: test-cxx20-coroutine-final-suspend-bool
-test-cxx20-coroutine-final-suspend-bool: $(RCXX_TARGET)
+.PHONY: test-cxx20-coroutine-final-suspend-bool \
+	test-cxx20-coroutine-final-suspend-bool-runtime
+test-cxx20-coroutine-final-suspend-bool: $(RCXX_TARGET) \
+	test-cxx20-coroutine-final-suspend-bool-runtime
 	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool)
-	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-final-suspend-bool,cxx20_coroutine_final_suspend_bool.cpp,14)
+	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-final-suspend-bool,cxx20_coroutine_final_suspend_bool.cpp,15)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z32rcc_coroutine_final_suspend_boolv_resume,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool/verified-x86.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z32rcc_coroutine_final_suspend_boolv_destroy,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool/verified-x86.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z32rcc_coroutine_final_suspend_boolv_resume,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool/verified-x64.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z32rcc_coroutine_final_suspend_boolv_destroy,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool/verified-x64.ro)
 	@echo "C++20 coroutine final-suspend bool tests completed"
+
+.PHONY: test-cxx20-coroutine-final-suspend-forms \
+	test-cxx20-coroutine-final-suspend-forms-runtime
+test-cxx20-coroutine-final-suspend-forms: $(RCXX_TARGET) \
+	test-cxx20-coroutine-final-suspend-forms-runtime
+	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-final-suspend-forms)
+	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-final-suspend-forms,cxx20_coroutine_final_suspend_forms.cpp,29)
+	@echo "C++20 coroutine final-suspend void/handle tests completed"
+
+$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-backend-asm$(EXE_SUFFIX): \
+	tests/verified_backend_i686_asm.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c
+	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime)
+	$(CC) $(CFLAGS) -I$(INCDIR) -o $@ $^
+
+test-cxx20-coroutine-final-suspend-forms-runtime: $(RCXX_TARGET) \
+	$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-backend-asm$(EXE_SUFFIX)
+	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime)
+	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
+		-fverified-backend -v -c \
+		-o $(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x86.ro \
+		tests/cxx20_coroutine_final_suspend_forms.cpp \
+		>$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x86.log
+	$(GREP) -F -q 'Verified backend: 29 function(s) emitted' \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x86.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x86.log,0)
+	$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-backend-asm$(EXE_SUFFIX) \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x86.ro \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x86.s
+	$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -std=c++20 \
+		-fverified-backend -v -c \
+		-o $(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x64.ro \
+		tests/cxx20_coroutine_final_suspend_forms.cpp \
+		>$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x64.log
+	$(GREP) -F -q 'Verified backend: 29 function(s) emitted' \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x64.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x64.log,0)
+	$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-backend-asm$(EXE_SUFFIX) \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x64.ro \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-forms-runtime/verified-x64.s
+ifeq ($(OS),Windows_NT)
+	$(WSL) -e bash -lc "cd '$(WSL_RINCOMPILER_ROOT)' && bash tests/run_cxx20_coroutine_final_suspend_forms_runtime.sh"
+else
+	bash tests/run_cxx20_coroutine_final_suspend_forms_runtime.sh
+endif
+
+.PHONY: test-cxx20-coroutine-final-suspend-bool-runtime
+$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-backend-asm$(EXE_SUFFIX): \
+	tests/verified_backend_i686_asm.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c
+	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime)
+	$(CC) $(CFLAGS) -I$(INCDIR) -o $@ $^
+
+test-cxx20-coroutine-final-suspend-bool-runtime: $(RCXX_TARGET) \
+	$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-backend-asm$(EXE_SUFFIX)
+	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime)
+	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
+		-fverified-backend -v -c \
+		-o $(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x86.ro \
+		tests/cxx20_coroutine_final_suspend_bool.cpp \
+		>$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x86.log
+	$(GREP) -F -q 'Verified backend: 15 function(s) emitted' \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x86.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x86.log,0)
+	$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-backend-asm$(EXE_SUFFIX) \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x86.ro \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x86.s
+	$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -std=c++20 \
+		-fverified-backend -v -c \
+		-o $(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x64.ro \
+		tests/cxx20_coroutine_final_suspend_bool.cpp \
+		>$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x64.log
+	$(GREP) -F -q 'Verified backend: 15 function(s) emitted' \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x64.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x64.log,0)
+	$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-backend-asm$(EXE_SUFFIX) \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x64.ro \
+		$(TEST_OUT)/cxx20-coroutine-final-suspend-bool-runtime/verified-x64.s
+ifeq ($(OS),Windows_NT)
+	$(WSL) -e bash -lc "cd '$(WSL_RINCOMPILER_ROOT)' && bash tests/run_cxx20_coroutine_final_suspend_bool_runtime.sh"
+else
+	bash tests/run_cxx20_coroutine_final_suspend_bool_runtime.sh
+endif
 
 .PHONY: test-cxx20-coroutine-exceptions \
 	test-cxx20-coroutine-final-suspend-boundary \
@@ -4544,7 +4632,7 @@ test-cxx20-coroutine-exceptions: $(RCXX_TARGET) \
 	test-cxx20-coroutine-exceptions-runtime \
 	test-cxx20-coroutine-expression-spills
 	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-exceptions)
-	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-exceptions,cxx20_coroutine_exceptions.cpp,50)
+	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-exceptions,cxx20_coroutine_exceptions.cpp,62)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z24rcc_coroutine_body_throwv_resume,$(TEST_OUT)/cxx20-coroutine-exceptions/verified-x86.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z24rcc_coroutine_body_throwv_destroy,$(TEST_OUT)/cxx20-coroutine-exceptions/verified-x64.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro__Z31rcc_coroutine_initializer_throwv_resume,$(TEST_OUT)/cxx20-coroutine-exceptions/verified-x64.ro)
@@ -4574,13 +4662,25 @@ $(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-backend-asm$(EXE_SUFFIX)
 test-cxx20-coroutine-exceptions-runtime: $(RCXX_TARGET) \
 	$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-backend-asm$(EXE_SUFFIX)
 	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-exceptions-runtime)
-	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 \
+	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
+		-fverified-backend -v -c \
+		-o $(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.ro \
+		tests/cxx20_coroutine_exceptions.cpp \
+		>$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.log
+	$(GREP) -F -q 'Verified backend: 62 function(s) emitted' \
+		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.log,0)
+	$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-backend-asm$(EXE_SUFFIX) \
+		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.ro \
+		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x86.s
+	$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
 		-o $(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.ro \
 		tests/cxx20_coroutine_exceptions.cpp \
 		>$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.log
-	$(GREP) -F -q 'Verified backend: 50 function(s) emitted' \
+	$(GREP) -F -q 'Verified backend: 62 function(s) emitted' \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.log,0)
 	$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-backend-asm$(EXE_SUFFIX) \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.ro \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/verified-x64.s
@@ -4592,12 +4692,12 @@ endif
 
 test-cxx20-coroutine-final-suspend-boundary: $(RCXX_TARGET)
 	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-exceptions-runtime)
-	$(call EXPECT_FAILURE,$(RCXX_TARGET) --target i686-unknown-rinos \
+	$(call EXPECT_FAILURE,$(RCXX_SHELL_TARGET) --target i686-unknown-rinos \
 		-std=c++20 -fsyntax-only tests/cxx20_coroutine_throwing_final_suspend.cpp, \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-x86.log)
 	$(GREP) -F -q 'co_await promise.final_suspend() must be non-throwing' \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-x86.log
-	$(call EXPECT_FAILURE,$(RCXX_TARGET) --target x86_64-unknown-rinos \
+	$(call EXPECT_FAILURE,$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos \
 		-std=c++20 -fsyntax-only tests/cxx20_coroutine_throwing_final_suspend.cpp, \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-x64.log)
 	$(GREP) -F -q 'co_await promise.final_suspend() must be non-throwing' \
@@ -4612,23 +4712,23 @@ $(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-backend-asm$(E
 test-cxx20-coroutine-compound-assignments-runtime: $(RCXX_TARGET) \
 	$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-backend-asm$(EXE_SUFFIX)
 	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime)
-	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 \
+	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
 		-o $(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x86.ro \
 		tests/cxx20_coroutine_compound_assignments.cpp \
 		>$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x86.log
-	$(GREP) -F -q 'Verified backend: 71 function(s) emitted' \
+	$(GREP) -F -q 'Verified backend: 83 function(s) emitted' \
 		$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x86.log
 	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x86.log,0)
 	$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-backend-asm$(EXE_SUFFIX) \
 		$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x86.ro \
 		$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x86.s
-	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 \
+	$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
 		-o $(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x64.ro \
 		tests/cxx20_coroutine_compound_assignments.cpp \
 		>$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x64.log
-	$(GREP) -F -q 'Verified backend: 71 function(s) emitted' \
+	$(GREP) -F -q 'Verified backend: 83 function(s) emitted' \
 		$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x64.log
 	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-x64.log,0)
 	$(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-backend-asm$(EXE_SUFFIX) \
@@ -4643,7 +4743,7 @@ endif
 test-cxx20-coroutine-compound-assignments: $(RCXX_TARGET) \
 	test-cxx20-coroutine-compound-assignments-runtime
 	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-compound-assignments)
-	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-compound-assignments,cxx20_coroutine_compound_assignments.cpp,71)
+	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-compound-assignments,cxx20_coroutine_compound_assignments.cpp,83)
 	$(call CHECK_BINARY_STRING,__rcc_coro_rcc_coroutine_compound_add_resume,$(TEST_OUT)/cxx20-coroutine-compound-assignments/verified-x86.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro_rcc_coroutine_compound_wide_left_shift_resume,$(TEST_OUT)/cxx20-coroutine-compound-assignments/verified-x64.ro)
 	$(call CHECK_BINARY_STRING,__rcc_coro_rcc_coroutine_compound_indexed_add_resume,$(TEST_OUT)/cxx20-coroutine-compound-assignments/verified-x86.ro)
@@ -4659,7 +4759,7 @@ $(TEST_OUT)/cxx20-coroutine-expression-spills-runtime/verified-backend-asm$(EXE_
 test-cxx20-coroutine-expression-spills-runtime: $(RCXX_TARGET) \
 	$(TEST_OUT)/cxx20-coroutine-expression-spills-runtime/verified-backend-asm$(EXE_SUFFIX)
 	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-expression-spills-runtime)
-	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 \
+	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
 		-o $(TEST_OUT)/cxx20-coroutine-expression-spills-runtime/verified-x86.ro \
 		tests/cxx20_coroutine_expression_spills.cpp \
@@ -4670,7 +4770,7 @@ test-cxx20-coroutine-expression-spills-runtime: $(RCXX_TARGET) \
 	$(TEST_OUT)/cxx20-coroutine-expression-spills-runtime/verified-backend-asm$(EXE_SUFFIX) \
 		$(TEST_OUT)/cxx20-coroutine-expression-spills-runtime/verified-x86.ro \
 		$(TEST_OUT)/cxx20-coroutine-expression-spills-runtime/verified-x86.s
-	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 \
+	$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
 		-o $(TEST_OUT)/cxx20-coroutine-expression-spills-runtime/verified-x64.ro \
 		tests/cxx20_coroutine_expression_spills.cpp \
@@ -4835,6 +4935,49 @@ test-cxx20-coroutine-local-lifetime: $(RCXX_TARGET)
 	$(call CHECK_BINARY_STRING,rin_cpp_exception_register_current_coroutine_cleanup,$(TEST_OUT)/cxx20-coroutine-local-lifetime/verified-x86.ro)
 	$(call CHECK_BINARY_STRING,rin_cpp_exception_register_current_coroutine_cleanup,$(TEST_OUT)/cxx20-coroutine-local-lifetime/verified-x64.ro)
 	@echo "C++20 coroutine local lifetime tests completed"
+
+.PHONY: test-cxx20-coroutine-reference-lifetimes-runtime
+$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-backend-asm$(EXE_SUFFIX): \
+	tests/verified_backend_i686_asm.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c
+	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime)
+	$(CC) $(CFLAGS) -I$(INCDIR) -o $@ $^
+
+test-cxx20-coroutine-reference-lifetimes-runtime: $(RCXX_TARGET) \
+	$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-backend-asm$(EXE_SUFFIX)
+	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime)
+	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
+		-fverified-backend -v -c \
+		-o $(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x86.ro \
+		tests/cxx20_coroutine_reference_lifetimes.cpp \
+		>$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x86.log
+	$(GREP) -F -q 'Verified backend: 28 function(s) emitted' \
+		$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x86.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x86.log,0)
+	$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-backend-asm$(EXE_SUFFIX) \
+		$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x86.ro \
+		$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x86.s
+	$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -std=c++20 \
+		-fverified-backend -v -c \
+		-o $(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x64.ro \
+		tests/cxx20_coroutine_reference_lifetimes.cpp \
+		>$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x64.log
+	$(GREP) -F -q 'Verified backend: 28 function(s) emitted' \
+		$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x64.log
+	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x64.log,0)
+	$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-backend-asm$(EXE_SUFFIX) \
+		$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x64.ro \
+		$(TEST_OUT)/cxx20-coroutine-reference-lifetimes-runtime/verified-x64.s
+ifeq ($(OS),Windows_NT)
+	$(WSL) -e bash -lc "cd '$(WSL_RINCOMPILER_ROOT)' && bash tests/run_cxx20_coroutine_reference_lifetimes_runtime.sh"
+else
+	bash tests/run_cxx20_coroutine_reference_lifetimes_runtime.sh
+endif
+
+test-cxx20-coroutine-reference-lifetimes: $(RCXX_TARGET) \
+	test-cxx20-coroutine-reference-lifetimes-runtime
+	$(call MKDIR_P,$(TEST_OUT)/cxx20-coroutine-reference-lifetimes)
+	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx20-coroutine-reference-lifetimes,cxx20_coroutine_reference_lifetimes.cpp,28)
+	@echo "C++20 coroutine reference lifetime tests completed"
 
 .PHONY: test-cxx20-coroutine-parameters
 test-cxx20-coroutine-parameters: $(RCXX_TARGET)

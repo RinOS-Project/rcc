@@ -344,13 +344,10 @@ static bool emit_object(FILE* output, ObjectFile* object)
             output, object, data, data_index)) &&
         (!bss || bss->memory_size == 0u || emit_section(
             output, object, bss, bss_index)) &&
-#if defined(_WIN32)
-        /* COFF (MinGW) assemblers have no .note.GNU-stack section. */
-        ferror(output) == 0;
-#else
+        /* The emitted source is assembled as ELF by the WSL runtime tests,
+         * even when this converter itself was built as a Windows executable. */
         fputs("\t.section .note.GNU-stack,\"\",@progbits\n", output) !=
             EOF && ferror(output) == 0;
-#endif
 }
 
 int main(int argc, char** argv)

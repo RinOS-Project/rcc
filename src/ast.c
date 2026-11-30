@@ -2245,6 +2245,8 @@ Stmt* stmt_try(Stmt* body, CxxCatch* catches, SourceLoc loc) {
     s->try_catches = catches;
     s->try_frame_offset = 0;
     s->try_frame_size = 0;
+    s->try_coroutine_frame_offset = 0u;
+    s->try_coroutine_frame_offset_valid = false;
     return s;
 }
 

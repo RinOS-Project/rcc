@@ -15245,7 +15245,8 @@ Continue in this order:
       return-object, awaiter-lifetime, local-lifetime, parameter, and
       handle-transfer regression targets pass on i686/x86-64 at `-O0` and
       `-O2`, with zero verified fallback. Runtime execution, throwing lifetime
-      operations, and unsupported reference/union lifetimes remain open.
+      operations, and reference/union lifetimes have selected i686/x86-64 host
+      runtime coverage; additional cleanup and value shapes remain open below.
 - [x] Lower scalar co_return values through the promise return_value operation
       before final suspension. A dedicated fixture verifies the promise call
       and payload store across the i686/x86-64 -O0/-O2 matrix (11 functions per
@@ -15279,14 +15280,15 @@ Continue in this order:
       targets across resumed continuations.
       Scalar and supported aggregate `throw` statements use that resume
       exception frame; class exception payloads retain a destructor callback.
-      No-suspend `try/catch` regions and rethrow from their handlers are
-      admitted in coroutine bodies. Final
+      `try/catch` regions and rethrow from their handlers are admitted in
+      coroutine bodies; handler frames are restored after suspension, including
+      a cleanup-tracked local unwound into a catch handler. Final
       `await_suspend(bool)` distinguishes suspension from immediate completion.
       `test-cxx20-coroutine-exceptions` covers body throw, throwing local
       initialization, catch/rethrow, class throw after suspension, a live local
       destroyed after suspension, and exceptions from `await_ready`,
       `await_suspend`, and `await_resume`. Its i686/x86-64 `-O0`/`-O2` verified
-      matrix emits 50 functions with zero fallback. The fixture covers throws
+      matrix emits 62 functions with zero fallback. The fixture covers throws
       from direct-call and aggregate-constructor awaiter initializers, plus a
       nontrivial body awaiter destructor on a throwing protocol edge. Frame
       state stays inactive until awaiter construction succeeds, and active
@@ -15323,17 +15325,20 @@ Continue in this order:
       destruction on both architectures. Other expression families and value
       types remain open.
 - [x] Assignments and compound assignments with suspending right operands now
-      lower for supported non-atomic scalar targets, including indexed/member/
-      dereference lvalues and i686 wide integer compound operations. The right
+      lower for validated scalar, complex, volatile, and atomic targets,
+      including indexed/member/dereference lvalues and i686 wide integer
+      compound operations. The right
       operand resumes first, then the target address is evaluated and compound
-      targets are reloaded before update. Complex/volatile/atomic targets
-      remain unsupported. Before an await splits the resume CFG, cached i686
+      targets are reloaded before update. Complex, volatile, and atomic targets
+      use dedicated component, volatile-access, and atomic-RMW lowering paths.
+      Before an await splits the resume CFG, cached i686
       wide-scalar locals are flushed to their frame slots and invalidated, so
       a later continuation reloads values that dominate the resumed path.
       `test-cxx20-coroutine-compound-assignments` verifies all integer
       compound operators, floating and pointer updates, indexed/member/
-      dereference targets, and i686 64-bit add/XOR/shift. The four-way
-      i686/x86-64 `-O0`/`-O2` verified matrix emits 71 functions with zero
+      dereference targets, i686 64-bit add/XOR/shift, and representative
+      complex, volatile, and atomic updates. The four-way i686/x86-64 `-O0`/`-O2`
+      verified matrix emits 83 functions with zero
       fallback. Generated i686 and x86-64 objects run against RinCRT/libcxx
       in WSL, checking each result and frame destruction on both architectures.
       Plain scalar `=` now shares the target validation; the existing
@@ -15360,7 +15365,9 @@ Continue in this order:
 - [x] Reject a potentially throwing `final_suspend()` await expression as
       required by C++20. `test-cxx20-coroutine-final-suspend-boundary` checks
       the diagnostic on i686 and x86-64.
-- [ ] Extend the verified subset to throwing destructors during unwind,
-      reference/union lifetimes, suspend-spanning `try/catch`/`co_return`,
-      remaining awaiter initializer forms and throwing awaiter destruction,
-      and additional nested/multiple-await expression and value types.
+- [ ] Complete the remaining coroutine interaction shapes: throwing
+      initializers while earlier awaiter temporaries remain live in the same
+      multi-await full-expression; throwing cleanup combinations across nested
+      body/final-suspend/destruction paths; and additional nested/multiple-await
+      expression, value, and i686 wide-scalar forms. Keep each fail-closed
+      shape open until its lowering and runtime behavior are implemented.

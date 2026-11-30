@@ -15805,6 +15805,8 @@ static Stmt* template_clone_stmt(CxxTemplate* tmpl, Stmt* statement,
                 value_args, value_present);
             copy->try_frame_offset = 0;
             copy->try_frame_size = 0;
+            copy->try_coroutine_frame_offset = 0u;
+            copy->try_coroutine_frame_offset_valid = false;
             for (CxxCatch* handler = statement->try_catches; handler;
                  handler = handler->next) {
                 CxxCatch* cloned = ast_arena_alloc(sizeof(*cloned));

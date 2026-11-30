@@ -165,10 +165,20 @@ typedef struct RccIrLowerConditionalFieldReceiverCleanup {
     struct RccIrLowerConditionalFieldReceiverCleanup* next;
 } RccIrLowerConditionalFieldReceiverCleanup;
 
+typedef struct RccIrLowerCoroutineTryScope {
+    const Stmt* statement;
+    size_t frame_offset;
+    RccIrBlock* dispatch;
+    struct RccIrLowerCoroutineTryScope* previous;
+} RccIrLowerCoroutineTryScope;
+
 typedef struct RccIrLowerCoroutineContinuation {
     const CxxCoroutineAwaitPlan* plan;
     RccIrBlock* block;
     RccIrBlock* dispatch;
+    RccIrBlock* resume_entry;
+    RccIrLowerCoroutineTryScope* try_scopes;
+    bool try_scopes_captured;
     bool awaiter_cleanup_pending;
     struct RccIrLowerCoroutineContinuation* next;
 } RccIrLowerCoroutineContinuation;
@@ -230,6 +240,7 @@ typedef struct {
     RccIrValue cxx_implicit_default_member_owner;
     RccIrValue coroutine_frame;
     RccIrLowerCoroutineContinuation* coroutine_continuations;
+    RccIrLowerCoroutineTryScope* coroutine_try_scopes;
     size_t coroutine_expression_spill_depth;
     bool cxx_implicit_default_member_active;
     bool coroutine_resume;
@@ -244,6 +255,10 @@ static bool lower_coroutine_emit_pending_awaiter_cleanups(
     RccIrLowerContext* context);
 static bool lower_coroutine_set_cleanup_active(
     RccIrLowerContext* context, const CxxCleanupPlan* plan, bool active);
+static RccIrLowerValue lower_cxx_runtime_call(
+    RccIrLowerContext* context, const char* callee,
+    RccIrType result_type, const RccIrValue* operands,
+    size_t operand_count);
 
 static bool lower_statement(RccIrLowerContext* context,
                             const Stmt* statement);
@@ -350,6 +365,8 @@ static bool lower_bind_temporary_owner(
     RccIrLowerValue object_address);
 static bool lower_i686_wide_atomic_scalar_type(const Type* type);
 static bool lower_i686_wide_scalar_expression_type(
+    const Expr* expression);
+static bool lower_i686_wide_narrow_assignment_expression(
     const Expr* expression);
 static RccIrLowerValue lower_inline_method_call(
     RccIrLowerContext* context, const Expr* expression);
@@ -475,6 +492,7 @@ static bool lower_abi_class_nontrivial_for_calls(const Type* type);
 static bool lower_abi_indirect_class_parameter(const Type* type);
 static bool lower_abi_native_scalar_type(
     const Type* type, RccIrType* ir_type);
+static Type* lower_promoted_expression_type(const Expr* expression);
 static bool lower_abi_aggregate_supported(const Type* type);
 static bool lower_abi_single_sse_aggregate_supported(const Type* type);
 static bool lower_abi_sse_pair_aggregate_supported(const Type* type);
@@ -1165,6 +1183,29 @@ static RccIrInstruction* lower_append(
     const RccIrBlockId* targets, size_t target_count) {
     RccIrInstruction* instruction;
     if (!context || !context->current || context->terminated) return NULL;
+    if (opcode == RCC_IR_RETURN && context->coroutine_resume) {
+        for (RccIrLowerCoroutineTryScope* scope =
+                 context->coroutine_try_scopes;
+             scope; scope = scope->previous) {
+            RccIrLowerValue frame_address;
+            RccIrLowerValue frame_base;
+            if (scope->frame_offset == 0u ||
+                context->coroutine_frame == RCC_IR_VALUE_NONE) {
+                context->unsupported = true;
+                return NULL;
+            }
+            frame_base = lower_value(
+                context->coroutine_frame,
+                rcc_ir_type_pointer(0u), true);
+            frame_address = lower_byte_offset_address(
+                context, frame_base, scope->frame_offset);
+            if (!frame_address.valid) return NULL;
+            (void)lower_cxx_runtime_call(
+                context, "rin_cpp_exception_discard",
+                rcc_ir_type_void(), &frame_address.value, 1u);
+            if (context->unsupported) return NULL;
+        }
+    }
     if (opcode == RCC_IR_RETURN && context->coroutine_resume &&
         context->coroutine_exception_frame != RCC_IR_VALUE_NONE) {
         RccIrInstruction* discard = rcc_ir_append(
@@ -5090,6 +5131,7 @@ static bool lower_i686_wide_atomic_scalar_type(const Type* type) {
 static bool lower_i686_wide_scalar_expression_type(const Expr* expression) {
     if (!expression || !expression->type) return false;
     if (lower_i686_wide_scalar_type(expression->type)) return true;
+    if (lower_i686_wide_narrow_assignment_expression(expression)) return true;
     if (!lower_i686_wide_atomic_scalar_type(expression->type)) {
         return false;
     }
@@ -8237,6 +8279,99 @@ static bool lower_wide_scalar_expression_impl(
     if (!context || !expression || !result || context->unsupported ||
         !expression->type || !type_is_integer(expression->type) ||
         expression->type->size <= 0) return false;
+    if (lower_i686_wide_narrow_assignment_expression(expression)) {
+        Type* target_type = expression->binary_lhs->type;
+        RccIrLowerWideValue rhs;
+        RccIrLowerValue scalar_result;
+        ExprKind binary_kind = EXPR_ASSIGN;
+        bool compound = expression->kind != EXPR_ASSIGN;
+        if (compound) {
+            switch (expression->kind) {
+                case EXPR_ADD_ASSIGN: binary_kind = EXPR_ADD; break;
+                case EXPR_SUB_ASSIGN: binary_kind = EXPR_SUB; break;
+                case EXPR_MUL_ASSIGN: binary_kind = EXPR_MUL; break;
+                case EXPR_DIV_ASSIGN: binary_kind = EXPR_DIV; break;
+                case EXPR_MOD_ASSIGN: binary_kind = EXPR_MOD; break;
+                case EXPR_AND_ASSIGN: binary_kind = EXPR_BITAND; break;
+                case EXPR_OR_ASSIGN: binary_kind = EXPR_BITOR; break;
+                case EXPR_XOR_ASSIGN: binary_kind = EXPR_BITXOR; break;
+                case EXPR_LSHIFT_ASSIGN: binary_kind = EXPR_LSHIFT; break;
+                case EXPR_RSHIFT_ASSIGN: binary_kind = EXPR_RSHIFT; break;
+                default: return false;
+            }
+        } else if (expression->kind != EXPR_ASSIGN) {
+            return false;
+        }
+        /* Assignment sequences the RHS before evaluating its destination.
+         * The pair stays in SSA only within this resume invocation; a
+         * suspending RHS itself reloads from its frame continuation. */
+        if (!lower_wide_scalar_expression(
+                context, expression->binary_rhs, &rhs)) {
+            return false;
+        }
+        address = lower_lvalue_address(
+            context, expression->binary_lhs);
+        if (!address.valid) return false;
+        if (!compound) {
+            scalar_result = lower_wide_value_to_scalar(
+                context, rhs, target_type);
+        } else {
+            RccIrLowerValue current = lower_load_address(
+                context, address, target_type);
+            RccIrLowerWideValue left;
+            RccIrLowerWideValue combined;
+            Type* operation_type = binary_kind == EXPR_LSHIFT ||
+                    binary_kind == EXPR_RSHIFT
+                ? lower_promoted_expression_type(
+                      expression->binary_lhs)
+                : type_common(
+                      lower_promoted_expression_type(
+                          expression->binary_lhs),
+                      lower_promoted_expression_type(
+                          expression->binary_rhs));
+            if (!current.valid || !operation_type ||
+                (!type_is_integer(operation_type) &&
+                 operation_type->kind != TYPE_ENUM) ||
+                !lower_scalar_to_wide_value(
+                    context, current, target_type->is_unsigned, &left)) {
+                return false;
+            }
+            if (binary_kind == EXPR_LSHIFT ||
+                binary_kind == EXPR_RSHIFT) {
+                if (!lower_wide_scalar_shift(
+                        context, binary_kind, left, rhs.low,
+                        operation_type->is_unsigned, &combined)) {
+                    return false;
+                }
+            } else if (binary_kind == EXPR_MUL) {
+                if (!lower_wide_scalar_multiply(
+                        context, left, rhs, operation_type->is_unsigned,
+                        &combined)) {
+                    return false;
+                }
+            } else if (binary_kind == EXPR_DIV ||
+                       binary_kind == EXPR_MOD) {
+                if (!lower_wide_scalar_divmod(
+                        context, binary_kind, left, rhs,
+                        operation_type->is_unsigned, &combined)) {
+                    return false;
+                }
+            } else if (!lower_wide_scalar_binary(
+                           context, binary_kind, left, rhs,
+                           operation_type->is_unsigned, &combined)) {
+                return false;
+            }
+            scalar_result = lower_wide_value_to_scalar(
+                context, combined, target_type);
+        }
+        if (!scalar_result.valid ||
+            !lower_store_typed_address(
+                context, address, scalar_result, target_type)) {
+            return false;
+        }
+        return lower_scalar_to_wide_value(
+            context, scalar_result, target_type->is_unsigned, result);
+    }
     if (expression->kind == EXPR_VA_ARG &&
         lower_i686_wide_scalar_type(expression->type)) {
         return lower_i686_va_arg_wide(context, expression, result);
@@ -10500,6 +10635,9 @@ static RccIrLowerValue lower_atomic_integer_compound_assignment(
     RccIrInstruction* product;
     RccIrInstruction* compare_exchange;
     RccIrInstruction* compare;
+    bool evaluate_rhs_first = context && context->coroutine_resume &&
+        lower_coroutine_expression_contains_await(
+            expression ? expression->binary_rhs : NULL);
 
     /* Evaluate the object address and RHS once, then recompute from the value
      * returned by each failed CAS. This keeps compound assignment atomic even
@@ -10536,8 +10674,13 @@ static RccIrLowerValue lower_atomic_integer_compound_assignment(
         return lower_invalid_value();
     }
 
-    address = lower_lvalue_address(context, expression->binary_lhs);
-    right = lower_expression(context, expression->binary_rhs);
+    if (evaluate_rhs_first) {
+        right = lower_expression(context, expression->binary_rhs);
+        address = lower_lvalue_address(context, expression->binary_lhs);
+    } else {
+        address = lower_lvalue_address(context, expression->binary_lhs);
+        right = lower_expression(context, expression->binary_rhs);
+    }
     if (!address.valid || address.type.kind != RCC_IR_TYPE_POINTER ||
         !right.valid || right.type.kind != RCC_IR_TYPE_INTEGER) {
         context->unsupported = true;
@@ -10646,38 +10789,124 @@ static RccIrLowerValue lower_compound_assignment(
     }
     if (type_is_complex(expression->binary_lhs->type)) {
         Type* complex_type = expression->binary_lhs->type;
-        RccIrLowerValue destination = lower_lvalue_address(
-            context, expression->binary_lhs);
+        RccIrLowerValue destination = lower_invalid_value();
         RccIrLowerValue complex_result;
+        RccIrLowerValue right_value = lower_invalid_value();
         RccIrLowerLocal* previous_locals = context->locals;
-        RccIrLowerLocal* temporary_local;
-        Decl temporary_declaration;
-        Expr temporary_expression;
+        RccIrLowerLocal* lhs_local = NULL;
+        RccIrLowerLocal* rhs_local = NULL;
+        Decl lhs_declaration;
+        Decl rhs_declaration;
+        Expr lhs_expression;
+        Expr rhs_expression;
         Expr operation_expression = *expression;
-        memset(&temporary_declaration, 0, sizeof(temporary_declaration));
-        memset(&temporary_expression, 0, sizeof(temporary_expression));
+        const Type* rhs_type = expression->binary_rhs->type;
+        memset(&lhs_declaration, 0, sizeof(lhs_declaration));
+        memset(&rhs_declaration, 0, sizeof(rhs_declaration));
+        memset(&lhs_expression, 0, sizeof(lhs_expression));
+        memset(&rhs_expression, 0, sizeof(rhs_expression));
+        if (evaluate_rhs_first) {
+            RccIrInstruction* allocation;
+            RccIrLowerValue right_storage;
+            if (!rhs_type || rhs_type->size <= 0 || rhs_type->align <= 0 ||
+                rhs_type->align > (int)RCC_MAX_SUPPORTED_ALIGNMENT ||
+                (rhs_type->align & (rhs_type->align - 1)) != 0 ||
+                (!type_is_complex((Type*)rhs_type) &&
+                 !type_is_integer((Type*)rhs_type) &&
+                 !type_is_floating((Type*)rhs_type))) {
+                context->unsupported = true;
+                return lower_invalid_value();
+            }
+            right_value = lower_expression(context, expression->binary_rhs);
+            if (!right_value.valid) return lower_invalid_value();
+            allocation = lower_append(
+                context, RCC_IR_ALLOCA, rcc_ir_type_pointer(0u),
+                NULL, 0u, NULL, 0u);
+            if (!allocation) return lower_invalid_value();
+            rcc_ir_set_immediate(allocation, (uint64_t)rhs_type->size);
+            allocation->alignment = (uint32_t)rhs_type->align;
+            right_storage = lower_value(
+                allocation->result, rcc_ir_type_pointer(0u), true);
+            if (type_is_complex((Type*)rhs_type)) {
+                const Type* component_type = rhs_type->complex_component_type;
+                RccIrLowerValue component_address;
+                RccIrLowerValue component_value;
+                if (!component_type ||
+                    (component_type->kind != TYPE_FLOAT &&
+                     component_type->kind != TYPE_DOUBLE) ||
+                    right_value.type.kind != RCC_IR_TYPE_POINTER) {
+                    context->unsupported = true;
+                    return lower_invalid_value();
+                }
+                component_address = lower_byte_offset_address(
+                    context, right_value, 0u);
+                component_value = lower_load_address(
+                    context, component_address, component_type);
+                if (!component_value.valid || !lower_store_address(
+                        context, right_storage, component_value)) {
+                    return lower_invalid_value();
+                }
+                component_address = lower_byte_offset_address(
+                    context, right_value,
+                    (uint64_t)component_type->size);
+                component_value = lower_load_address(
+                    context, component_address, component_type);
+                component_address = lower_byte_offset_address(
+                    context, right_storage,
+                    (uint64_t)component_type->size);
+                if (!component_value.valid || !lower_store_address(
+                        context, component_address, component_value)) {
+                    return lower_invalid_value();
+                }
+            } else if (right_value.type.kind == RCC_IR_TYPE_POINTER ||
+                       !lower_store_address(
+                           context, right_storage, right_value)) {
+                context->unsupported = true;
+                return lower_invalid_value();
+            }
+            rhs_declaration.kind = DECL_VAR;
+            rhs_declaration.type = (Type*)rhs_type;
+            rhs_expression.kind = EXPR_IDENT;
+            rhs_expression.type = (Type*)rhs_type;
+            rhs_expression.ident_decl = &rhs_declaration;
+            if (!lower_add_local(
+                    context, &rhs_declaration, right_storage.value,
+                    rcc_ir_type_pointer(0u))) {
+                return lower_invalid_value();
+            }
+            rhs_local = context->locals;
+            destination = lower_lvalue_address(
+                context, expression->binary_lhs);
+        } else {
+            destination = lower_lvalue_address(
+                context, expression->binary_lhs);
+        }
         if (!destination.valid ||
             destination.type.kind != RCC_IR_TYPE_POINTER) {
             return lower_invalid_value();
         }
-        temporary_declaration.kind = DECL_VAR;
-        temporary_declaration.type = complex_type;
-        temporary_expression.kind = EXPR_IDENT;
-        temporary_expression.type = complex_type;
-        temporary_expression.ident_decl = &temporary_declaration;
+        lhs_declaration.kind = DECL_VAR;
+        lhs_declaration.type = complex_type;
+        lhs_expression.kind = EXPR_IDENT;
+        lhs_expression.type = complex_type;
+        lhs_expression.ident_decl = &lhs_declaration;
         operation_expression.kind = binary_kind;
         operation_expression.type = complex_type;
-        operation_expression.binary_lhs = &temporary_expression;
+        operation_expression.binary_lhs = &lhs_expression;
+        if (evaluate_rhs_first) {
+            operation_expression.binary_rhs = &rhs_expression;
+        }
         if (!lower_add_local(
-                context, &temporary_declaration, destination.value,
+                context, &lhs_declaration, destination.value,
                 rcc_ir_type_pointer(0u))) {
             return lower_invalid_value();
         }
-        temporary_local = context->locals;
+        lhs_local = context->locals;
         complex_result = lower_complex_binary(
             context, &operation_expression);
         context->locals = previous_locals;
-        rcc_free(temporary_local);
+        rcc_free(lhs_local);
+        rcc_free(rhs_local);
         if (!complex_result.valid ||
             complex_result.type.kind != RCC_IR_TYPE_POINTER ||
             !lower_copy_abi_aggregate_storage(
@@ -10713,9 +10942,15 @@ static RccIrLowerValue lower_compound_assignment(
                 context->unsupported = true;
                 return lower_invalid_value();
             }
-            address = lower_lvalue_address(
-                context, expression->binary_lhs);
-            delta = lower_expression(context, expression->binary_rhs);
+            if (evaluate_rhs_first) {
+                delta = lower_expression(context, expression->binary_rhs);
+                address = lower_lvalue_address(
+                    context, expression->binary_lhs);
+            } else {
+                address = lower_lvalue_address(
+                    context, expression->binary_lhs);
+                delta = lower_expression(context, expression->binary_rhs);
+            }
             if (!address.valid || !delta.valid ||
                 delta.type.kind != RCC_IR_TYPE_INTEGER) {
                 context->unsupported = true;
@@ -10757,8 +10992,14 @@ static RccIrLowerValue lower_compound_assignment(
             context->unsupported = true;
             return lower_invalid_value();
         }
-        address = lower_lvalue_address(context, expression->binary_lhs);
-        delta = lower_expression(context, expression->binary_rhs);
+        if (evaluate_rhs_first) {
+            delta = lower_expression(context, expression->binary_rhs);
+            address = lower_lvalue_address(
+                context, expression->binary_lhs);
+        } else {
+            address = lower_lvalue_address(context, expression->binary_lhs);
+            delta = lower_expression(context, expression->binary_rhs);
+        }
         if (!address.valid || !delta.valid ||
             delta.type.kind != RCC_IR_TYPE_INTEGER) {
             context->unsupported = true;
@@ -13480,14 +13721,15 @@ static bool lower_change_current_exception_cleanup(
     }
     operands[0] = callback.value;
     operands[1] = object.value;
-    if (register_cleanup && context->coroutine_resume &&
+    if (context->coroutine_resume &&
         context->declaration && context->declaration->func_is_coroutine) {
         const CxxCoroutineLoweringPlan* plan =
             context->declaration->func_coroutine_lowering_plan;
         for (const CxxCoroutineFrameField* field =
                  plan ? plan->frame_fields : NULL;
              field; field = field->next) {
-            if (field->kind == CXX_COROUTINE_FRAME_LOCAL &&
+            if ((field->kind == CXX_COROUTINE_FRAME_LOCAL ||
+                 field->kind == CXX_COROUTINE_FRAME_AWAITER_OBJECT) &&
                 field->cleanup_active_offset != 0u &&
                 field->declaration &&
                 lower_coroutine_cleanup_plan_contains_action(
@@ -13515,7 +13757,9 @@ static bool lower_change_current_exception_cleanup(
             ? (coroutine_field
                    ? "rin_cpp_exception_register_current_coroutine_cleanup"
                    : "rin_cpp_exception_register_current_cleanup")
-            : "rin_cpp_exception_unregister_current_cleanup",
+            : (coroutine_field
+                   ? "rin_cpp_exception_unregister_current_coroutine_cleanup"
+                   : "rin_cpp_exception_unregister_current_cleanup"),
         rcc_ir_type_void(), operands, operand_count);
     return !context->unsupported;
 }
@@ -20489,6 +20733,41 @@ static RccIrLowerValue lower_defaulted_array_assignment_loop(
     return lower_integer_constant(context, index_type, true, 0u);
 }
 
+static bool lower_i686_wide_narrow_assignment_expression(
+    const Expr* expression) {
+    const Type* target_type;
+    const Type* rhs_type;
+    if (g_opts.target_arch != ARCH_X86 || !expression) return false;
+    switch (expression->kind) {
+        case EXPR_ASSIGN:
+        case EXPR_ADD_ASSIGN:
+        case EXPR_SUB_ASSIGN:
+        case EXPR_MUL_ASSIGN:
+        case EXPR_DIV_ASSIGN:
+        case EXPR_MOD_ASSIGN:
+        case EXPR_AND_ASSIGN:
+        case EXPR_OR_ASSIGN:
+        case EXPR_XOR_ASSIGN:
+        case EXPR_LSHIFT_ASSIGN:
+        case EXPR_RSHIFT_ASSIGN:
+            break;
+        default:
+            return false;
+    }
+    target_type = expression->binary_lhs
+        ? expression->binary_lhs->type : NULL;
+    rhs_type = expression->binary_rhs
+        ? expression->binary_rhs->type : NULL;
+    if (!target_type || !rhs_type || target_type->is_atomic ||
+        lower_i686_wide_scalar_type(target_type) ||
+        !type_is_integer((Type*)target_type) || target_type->size <= 0 ||
+        target_type->size > 4 ||
+        !lower_i686_wide_scalar_type(rhs_type)) {
+        return false;
+    }
+    return true;
+}
+
 static RccIrLowerValue lower_expression_impl(RccIrLowerContext* context,
                                              const Expr* expression) {
     RccIrType type;
@@ -21024,6 +21303,15 @@ static RccIrLowerValue lower_expression_impl(RccIrLowerContext* context,
         case EXPR_GE:
             return lower_comparison(context, expression);
         case EXPR_ASSIGN:
+            if (lower_i686_wide_narrow_assignment_expression(expression)) {
+                RccIrLowerWideValue wide_result;
+                if (!lower_wide_scalar_expression(
+                        context, expression, &wide_result)) {
+                    return lower_invalid_value();
+                }
+                return lower_wide_value_to_scalar(
+                    context, wide_result, expression->type);
+            }
             return lower_assignment(context, expression);
         case EXPR_ADD_ASSIGN:
         case EXPR_SUB_ASSIGN:
@@ -21035,6 +21323,15 @@ static RccIrLowerValue lower_expression_impl(RccIrLowerContext* context,
         case EXPR_XOR_ASSIGN:
         case EXPR_LSHIFT_ASSIGN:
         case EXPR_RSHIFT_ASSIGN:
+            if (lower_i686_wide_narrow_assignment_expression(expression)) {
+                RccIrLowerWideValue wide_result;
+                if (!lower_wide_scalar_expression(
+                        context, expression, &wide_result)) {
+                    return lower_invalid_value();
+                }
+                return lower_wide_value_to_scalar(
+                    context, wide_result, expression->type);
+            }
             return lower_compound_assignment(context, expression);
         case EXPR_COMMA:
             if (expression->cxx_synthesized_defaulted_array_loop) {
@@ -25820,6 +26117,9 @@ static bool lower_cxx_emit_destructor_call(
 static bool lower_cxx_emit_complete_destructor(
     RccIrLowerContext* context, const Type* type,
     RccIrLowerValue object, unsigned depth);
+static bool lower_cxx_emit_complete_destructor_allow_throwing_root(
+    RccIrLowerContext* context, const Type* type,
+    RccIrLowerValue object, unsigned depth);
 static bool lower_cxx_emit_delete_subobject_destructor(
     RccIrLowerContext* context, const Type* type,
     RccIrLowerValue object, unsigned depth, bool include_virtual_bases);
@@ -26070,6 +26370,25 @@ static bool lower_cxx_emit_complete_destructor(
         ? cls->destructor_method->decl : NULL;
     if (!context || !type || !cls || depth >= 64u ||
         !lower_cxx_destructor_subobjects_supported(cls, depth)) {
+        if (context) context->unsupported = true;
+        return false;
+    }
+    if (destructor && destructor->func_body) {
+        return lower_cxx_emit_destructor_call(context, destructor, object);
+    }
+    return lower_cxx_emit_destructor_subobjects(
+        context, cls, object, depth + 1u);
+}
+
+static bool lower_cxx_emit_complete_destructor_allow_throwing_root(
+    RccIrLowerContext* context, const Type* type,
+    RccIrLowerValue object, unsigned depth) {
+    const CxxClass* cls = type ? type->cxx_class : NULL;
+    const Decl* destructor = cls && cls->destructor_method
+        ? cls->destructor_method->decl : NULL;
+    if (!context || !type || !cls || depth >= 64u ||
+        !lower_cxx_destructor_subobjects_supported_impl(
+            cls, depth, true, true)) {
         if (context) context->unsupported = true;
         return false;
     }
@@ -35512,6 +35831,23 @@ static bool lower_cxx_statement_falls_through(const Stmt* statement) {
     }
 }
 
+static RccIrLowerValue lower_cxx_coroutine_try_frame_address(
+    RccIrLowerContext* context, const Stmt* statement) {
+    RccIrLowerValue frame_base;
+    if (!context || !statement || !context->coroutine_resume ||
+        !statement->try_coroutine_frame_offset_valid ||
+        statement->try_coroutine_frame_offset == 0u ||
+        context->coroutine_frame == RCC_IR_VALUE_NONE) {
+        if (context) context->unsupported = true;
+        return lower_invalid_value();
+    }
+    frame_base = lower_value(
+        context->coroutine_frame, rcc_ir_type_pointer(0u), true);
+    return lower_byte_offset_address(
+        context, frame_base,
+        statement->try_coroutine_frame_offset);
+}
+
 static bool lower_cxx_try(RccIrLowerContext* context,
                           const Stmt* statement) {
     RccIrLowerValue frame;
@@ -35524,6 +35860,8 @@ static bool lower_cxx_try(RccIrLowerContext* context,
     RccIrBlock* unmatched_block;
     RccIrBlock** handler_blocks;
     RccIrValue old_active_exception_frame;
+    RccIrLowerCoroutineTryScope coroutine_try_scope;
+    RccIrLowerCoroutineTryScope* old_coroutine_try_scopes;
     bool end_reachable;
     bool has_ellipsis = false;
     size_t typed_handler_count;
@@ -35549,15 +35887,35 @@ static bool lower_cxx_try(RccIrLowerContext* context,
             lower_cxx_statement_falls_through(handler->body);
     }
     handler_blocks = rcc_alloc(handler_count * sizeof(*handler_blocks));
-    allocation = lower_append(context, RCC_IR_ALLOCA,
-                              rcc_ir_type_pointer(0u), NULL, 0u, NULL, 0u);
-    if (!allocation || !handler_blocks) {
+    if (context->coroutine_resume) {
+        if (!statement->try_coroutine_frame_offset_valid ||
+            statement->try_coroutine_frame_offset == 0u ||
+            context->coroutine_frame == RCC_IR_VALUE_NONE) {
+            rcc_free(handler_blocks);
+            context->unsupported = true;
+            return false;
+        }
+        frame = lower_cxx_coroutine_try_frame_address(
+            context, statement);
+        allocation = NULL;
+    } else {
+        allocation = lower_append(
+            context, RCC_IR_ALLOCA, rcc_ir_type_pointer(0u),
+            NULL, 0u, NULL, 0u);
+        frame = allocation
+            ? lower_value(allocation->result,
+                          rcc_ir_type_pointer(0u), true)
+            : lower_invalid_value();
+    }
+    if ((!context->coroutine_resume && !allocation) || !frame.valid ||
+        !handler_blocks) {
         rcc_free(handler_blocks);
         context->unsupported = true;
         return false;
     }
-    rcc_ir_set_immediate(allocation, (uint64_t)statement->try_frame_size);
-    frame = lower_value(allocation->result, rcc_ir_type_pointer(0u), true);
+    if (allocation) {
+        rcc_ir_set_immediate(allocation, (uint64_t)statement->try_frame_size);
+    }
     {
         RccIrValue operand = frame.value;
         (void)lower_cxx_runtime_call(context, "rin_cpp_exception_install",
@@ -35605,11 +35963,26 @@ static bool lower_cxx_try(RccIrLowerContext* context,
 
     context->current = body_block;
     context->terminated = false;
+    old_coroutine_try_scopes = context->coroutine_try_scopes;
+    if (context->coroutine_resume) {
+        coroutine_try_scope.statement = statement;
+        coroutine_try_scope.frame_offset =
+            statement->try_coroutine_frame_offset;
+        coroutine_try_scope.dispatch = dispatch_block;
+        coroutine_try_scope.previous = old_coroutine_try_scopes;
+        context->coroutine_try_scopes = &coroutine_try_scope;
+    }
     if (!lower_statement(context, statement->try_body)) {
+        context->coroutine_try_scopes = old_coroutine_try_scopes;
         rcc_free(handler_blocks);
         return false;
     }
+    context->coroutine_try_scopes = old_coroutine_try_scopes;
     if (!context->terminated) {
+        if (context->coroutine_resume) {
+            frame = lower_cxx_coroutine_try_frame_address(
+                context, statement);
+        }
         if (!end_reachable || !lower_cxx_exception_leave(context, frame) ||
             !lower_branch(context, end_block->id)) {
             rcc_free(handler_blocks);
@@ -35619,6 +35992,14 @@ static bool lower_cxx_try(RccIrLowerContext* context,
 
     context->current = dispatch_block;
     context->terminated = false;
+    if (context->coroutine_resume) {
+        frame = lower_cxx_coroutine_try_frame_address(
+            context, statement);
+        if (!frame.valid) {
+            rcc_free(handler_blocks);
+            return false;
+        }
+    }
     index = 0u;
     {
         const CxxCatch* handler = statement->try_catches;
@@ -35670,6 +36051,10 @@ static bool lower_cxx_try(RccIrLowerContext* context,
     if (!has_ellipsis) {
         context->current = unmatched_block;
         context->terminated = false;
+        if (context->coroutine_resume) {
+            frame = lower_cxx_coroutine_try_frame_address(
+                context, statement);
+        }
         {
             RccIrValue operand = frame.value;
             if (!lower_cxx_exception_release_frame(
@@ -35698,6 +36083,10 @@ static bool lower_cxx_try(RccIrLowerContext* context,
         RccIrValue handler_previous_frame = context->active_exception_frame;
         context->current = handler_blocks[index];
         context->terminated = false;
+        if (context->coroutine_resume) {
+            frame = lower_cxx_coroutine_try_frame_address(
+                context, statement);
+        }
         if (!lower_cxx_exception_leave(context, frame)) {
             rcc_free(handler_blocks);
             return false;
@@ -35709,6 +36098,15 @@ static bool lower_cxx_try(RccIrLowerContext* context,
             return false;
         }
         if (!context->terminated) {
+            if (context->coroutine_resume) {
+                frame = lower_cxx_coroutine_try_frame_address(
+                    context, statement);
+                if (!frame.valid) {
+                    context->active_exception_frame = handler_previous_frame;
+                    rcc_free(handler_blocks);
+                    return false;
+                }
+            }
             if (!lower_cxx_exception_release_frame(context, frame.value) ||
                 !end_reachable || !lower_branch(context, end_block->id)) {
                 context->active_exception_frame = handler_previous_frame;
@@ -35776,6 +36174,9 @@ static bool lower_statement_impl(RccIrLowerContext* context,
                 lower_coroutine_emit_pending_awaiter_cleanups(context);
         case STMT_RETURN:
             if (statement->cxx_is_co_return) {
+                RccIrLowerCoroutineTryScope* try_scopes;
+                RccIrLowerCoroutineTryScope* saved_try_scopes;
+                bool final_suspend_ok;
                 if (!context->coroutine_resume ||
                     context->ast_return_type != type_void) {
                     rcc_error(statement->loc,
@@ -35795,7 +36196,23 @@ static bool lower_statement_impl(RccIrLowerContext* context,
                 if (!lower_emit_scope_cleanups_until(context, NULL)) {
                     return false;
                 }
-                return lower_coroutine_emit_final_suspend(context);
+                try_scopes = context->coroutine_try_scopes;
+                for (RccIrLowerCoroutineTryScope* scope = try_scopes;
+                     scope; scope = scope->previous) {
+                    RccIrLowerValue frame =
+                        lower_cxx_coroutine_try_frame_address(
+                            context, scope->statement);
+                    if (!frame.valid ||
+                        !lower_cxx_exception_leave(context, frame)) {
+                        return false;
+                    }
+                }
+                saved_try_scopes = context->coroutine_try_scopes;
+                context->coroutine_try_scopes = NULL;
+                final_suspend_ok = lower_coroutine_emit_final_suspend(
+                    context);
+                context->coroutine_try_scopes = saved_try_scopes;
+                return final_suspend_ok;
             }
             if (context->ast_return_type &&
                 context->ast_return_type->is_reference &&
@@ -36508,6 +36925,80 @@ static bool lower_coroutine_set_cleanup_active(
     return true;
 }
 
+static bool lower_coroutine_register_active_cleanups(
+    RccIrLowerContext* context, const Decl* declaration) {
+    const CxxCoroutineLoweringPlan* plan = declaration
+        ? declaration->func_coroutine_lowering_plan : NULL;
+    RccIrLowerValue frame;
+    if (!context || !plan || !context->coroutine_resume ||
+        context->coroutine_frame == RCC_IR_VALUE_NONE) {
+        if (context) context->unsupported = true;
+        return false;
+    }
+    frame = lower_value(
+        context->coroutine_frame, rcc_ir_type_pointer(0u), true);
+    if (!frame.valid) return false;
+    for (const CxxCoroutineFrameField* field = plan->frame_fields;
+         field; field = field->next) {
+        RccIrLowerValue active_address;
+        RccIrInstruction* active_load;
+        RccIrLowerValue zero;
+        RccIrValue compare_operands[2];
+        RccIrInstruction* is_active;
+        RccIrBlock* register_block;
+        RccIrBlock* next_block;
+        if ((field->kind != CXX_COROUTINE_FRAME_LOCAL &&
+             field->kind != CXX_COROUTINE_FRAME_AWAITER_OBJECT) ||
+            field->cleanup_active_offset == 0u || !field->declaration ||
+            !field->declaration->var_cleanups) {
+            continue;
+        }
+        active_address = lower_byte_offset_address(
+            context, frame, field->cleanup_active_offset);
+        active_load = active_address.valid
+            ? lower_append(context, RCC_IR_LOAD,
+                           rcc_ir_type_integer(8u),
+                           &active_address.value, 1u, NULL, 0u)
+            : NULL;
+        zero = lower_integer_constant(
+            context, rcc_ir_type_integer(8u), true, 0u);
+        if (!active_address.valid || !active_load || !zero.valid) {
+            return false;
+        }
+        compare_operands[0] = active_load->result;
+        compare_operands[1] = zero.value;
+        is_active = lower_append(
+            context, RCC_IR_ICMP, rcc_ir_type_integer(1u),
+            compare_operands, 2u, NULL, 0u);
+        register_block = rcc_ir_block_add(
+            context->function, "coroutine.cleanup.reregister");
+        next_block = rcc_ir_block_add(
+            context->function, "coroutine.cleanup.reregister.next");
+        if (!is_active || !register_block || !next_block) return false;
+        rcc_ir_set_predicate(is_active, RCC_IR_ICMP_NE);
+        if (!lower_conditional_branch(
+                context,
+                lower_value(is_active->result,
+                            rcc_ir_type_integer(1u), true),
+                register_block->id, next_block->id)) {
+            return false;
+        }
+        context->current = register_block;
+        context->terminated = false;
+        if (!lower_prepare_scope_cleanup_plan(
+                context, field->declaration->var_cleanups) ||
+            !lower_change_current_cleanup_plan(
+                context, field->declaration->var_cleanups, true) ||
+            context->terminated ||
+            !lower_branch(context, next_block->id)) {
+            return false;
+        }
+        context->current = next_block;
+        context->terminated = false;
+    }
+    return true;
+}
+
 static bool lower_coroutine_await_plans_valid(
     const CxxCoroutineLoweringPlan* plan) {
     const CxxCoroutineAwaitPlan* await_plan;
@@ -36798,6 +37289,53 @@ static bool lower_coroutine_scalar_frame_value_supported(
         lower_abi_native_scalar_type(type, &ir_type);
 }
 
+static bool lower_coroutine_complex_frame_value_supported(
+    const Type* type) {
+    const Type* component;
+    return type && type_is_complex((Type*)type) &&
+        !type->is_reference && !type->is_volatile && !type->is_atomic &&
+        !lower_cxx_type_has_destructor_cleanup(type) &&
+        (component = type->complex_component_type) &&
+        (component->kind == TYPE_FLOAT || component->kind == TYPE_DOUBLE) &&
+        component->size > 0 && type->size == component->size * 2 &&
+        rcc_sema_cxx_trivially_copyable((Type*)type) &&
+        lower_storage_type_supported_internal(type, 0u);
+}
+
+/* A local reference is represented in the coroutine frame by the pointer
+ * already carried by its reference type.  References bound to a temporary
+ * need a separate lifetime owner and are intentionally handled by the
+ * aggregate cleanup path instead. */
+static bool lower_coroutine_reference_frame_local_supported(
+    const Decl* declaration) {
+    const Type* type = declaration ? declaration->type : NULL;
+    const Type* referred_type = type && type->kind == TYPE_PTR
+        ? type->base : NULL;
+    if (!declaration || !type || !type->is_reference || !referred_type ||
+        declaration->var_reference_temporary_guard ||
+        declaration->var_reference_temporary_owner ||
+        declaration->var_cleanups || declaration->var_cleanup ||
+        referred_type->kind == TYPE_VOID ||
+        referred_type->kind == TYPE_FUNC ||
+        referred_type->is_atomic || referred_type->is_volatile) {
+        return false;
+    }
+    if (type_is_scalar((Type*)referred_type)) return true;
+    return (referred_type->kind == TYPE_STRUCT ||
+            referred_type->kind == TYPE_UNION ||
+            referred_type->kind == TYPE_ARRAY) &&
+        !lower_cxx_type_has_destructor_cleanup(referred_type) &&
+        rcc_sema_cxx_trivially_copyable((Type*)referred_type) &&
+        lower_storage_type_supported_internal(referred_type, 0u);
+}
+
+static bool lower_coroutine_trivial_union_supported(const Type* type) {
+    return type && type->kind == TYPE_UNION && !type->is_volatile &&
+        !type->is_atomic && !lower_cxx_type_has_destructor_cleanup(type) &&
+        rcc_sema_cxx_trivially_copyable((Type*)type) &&
+        lower_storage_type_supported_internal(type, 0u);
+}
+
 static bool lower_coroutine_await_resume_result_supported(
     const Type* type) {
     if (lower_coroutine_scalar_frame_value_supported(type)) return true;
@@ -36840,13 +37378,23 @@ static bool lower_coroutine_assignment_await_target_supported(
     }
     target_type = target->type;
     rhs_type = expression->binary_rhs->type;
-    if (!target_type || !rhs_type || target_type->is_atomic ||
-        target_type->is_volatile || target_type->is_reference ||
-        !lower_coroutine_scalar_frame_value_supported(target_type) ||
-        !lower_coroutine_scalar_frame_value_supported(expression->type) ||
+    if (!target_type || !rhs_type || target_type->is_reference ||
+        (target_type->is_volatile && type_is_complex((Type*)target_type)) ||
+        (target_type->is_atomic &&
+         expression->kind != EXPR_ASSIGN &&
+         target_type->kind != TYPE_PTR &&
+         !type_is_integer((Type*)target_type) &&
+         target_type->kind != TYPE_ENUM) ||
+        (!lower_coroutine_scalar_frame_value_supported(target_type) &&
+         !lower_coroutine_complex_frame_value_supported(target_type)) ||
+        (!lower_coroutine_scalar_frame_value_supported(expression->type) &&
+         !lower_coroutine_complex_frame_value_supported(expression->type)) ||
         (g_opts.target_arch == ARCH_X86 &&
          lower_i686_wide_scalar_type(rhs_type) &&
-         !lower_i686_wide_scalar_type(target_type)) ||
+         !lower_i686_wide_scalar_type(target_type) &&
+         (target_type->is_atomic || target_type->kind == TYPE_PTR ||
+          !type_is_integer((Type*)target_type) ||
+          (target_type->is_atomic && expression->kind != EXPR_ASSIGN))) ||
         (g_opts.target_arch == ARCH_X86 &&
          lower_i686_wide_scalar_type(target_type) &&
          !type_is_integer((Type*)rhs_type) &&
@@ -36893,6 +37441,13 @@ static bool lower_coroutine_assignment_await_target_supported(
             expression->kind == EXPR_MUL_ASSIGN ||
             expression->kind == EXPR_DIV_ASSIGN;
     }
+    if (type_is_complex((Type*)target_type)) {
+        return expression->kind == EXPR_ASSIGN ||
+            expression->kind == EXPR_ADD_ASSIGN ||
+            expression->kind == EXPR_SUB_ASSIGN ||
+            expression->kind == EXPR_MUL_ASSIGN ||
+            expression->kind == EXPR_DIV_ASSIGN;
+    }
     return false;
 }
 
@@ -36911,12 +37466,21 @@ static bool lower_coroutine_copy_scalar_parameters_to_frame(
         RccIrLowerValue source_address;
         RccIrLowerValue value;
         RccIrLowerValue destination;
+        bool reference_parameter;
         if (field->kind != CXX_COROUTINE_FRAME_PARAMETER &&
             field->kind != CXX_COROUTINE_FRAME_THIS) {
             continue;
         }
-        if (!lower_coroutine_scalar_frame_value_supported(field->type) ||
-            !lower_abi_native_scalar_type(field->type, &expected_type) ||
+        reference_parameter =
+            lower_coroutine_reference_frame_local_supported(
+                field->declaration);
+        if (reference_parameter) {
+            expected_type = rcc_ir_type_pointer(0u);
+        }
+        if ((!reference_parameter &&
+             (!lower_coroutine_scalar_frame_value_supported(field->type) ||
+              !lower_abi_native_scalar_type(
+                  field->type, &expected_type))) ||
             !(local = lower_find_local(context, field->declaration)) ||
             !rcc_ir_type_equal(local->type, expected_type)) {
             context->unsupported = true;
@@ -37243,7 +37807,8 @@ static bool lower_coroutine_emit_awaiter_cleanup(
     }
     object = lower_value(
         object_local->address, rcc_ir_type_pointer(0u), true);
-    if (!lower_cxx_emit_complete_destructor(context, type, object, 0u)) {
+    if (!lower_cxx_emit_complete_destructor_allow_throwing_root(
+            context, type, object, 0u)) {
         context->unsupported = true;
         return false;
     }
@@ -37412,6 +37977,76 @@ static bool lower_coroutine_emit_final_suspend(
     return true;
 }
 
+static bool lower_coroutine_capture_try_scopes(
+    RccIrLowerContext* context,
+    RccIrLowerCoroutineContinuation* continuation) {
+    if (!context || !continuation) return false;
+    if (continuation->try_scopes_captured) return true;
+    continuation->try_scopes_captured = true;
+    for (RccIrLowerCoroutineTryScope* scope =
+             context->coroutine_try_scopes;
+         scope; scope = scope->previous) {
+        RccIrLowerCoroutineTryScope* copy = rcc_alloc(sizeof(*copy));
+        if (!copy) {
+            context->unsupported = true;
+            return false;
+        }
+        copy->statement = scope->statement;
+        copy->frame_offset = scope->frame_offset;
+        copy->dispatch = scope->dispatch;
+        copy->previous = continuation->try_scopes;
+        continuation->try_scopes = copy;
+    }
+    return true;
+}
+
+static bool lower_coroutine_emit_try_resume_entry(
+    RccIrLowerContext* context,
+    RccIrLowerCoroutineContinuation* continuation) {
+    if (!context || !continuation || !continuation->resume_entry ||
+        !continuation->block) {
+        if (context) context->unsupported = true;
+        return false;
+    }
+    context->current = continuation->resume_entry;
+    context->terminated = false;
+    for (RccIrLowerCoroutineTryScope* scope = continuation->try_scopes;
+         scope; scope = scope->previous) {
+        RccIrLowerValue frame_base;
+        RccIrLowerValue frame_address;
+        RccIrLowerValue setjmp_result;
+        RccIrLowerValue condition;
+        RccIrBlock* next_scope = rcc_ir_block_add(
+            context->function, "coroutine.try.resume.next");
+        if (!next_scope || scope->frame_offset == 0u ||
+            context->coroutine_frame == RCC_IR_VALUE_NONE ||
+            !scope->dispatch) {
+            context->unsupported = true;
+            return false;
+        }
+        frame_base = lower_value(
+            context->coroutine_frame, rcc_ir_type_pointer(0u), true);
+        frame_address = lower_byte_offset_address(
+            context, frame_base, scope->frame_offset);
+        if (!frame_address.valid) return false;
+        (void)lower_cxx_runtime_call(
+            context, "rin_cpp_exception_install", rcc_ir_type_void(),
+            &frame_address.value, 1u);
+        setjmp_result = lower_cxx_runtime_call(
+            context, "setjmp", lower_cxx_exception_word_type(),
+            &frame_address.value, 1u);
+        condition = lower_truth(context, setjmp_result);
+        if (context->unsupported || !condition.valid ||
+            !lower_conditional_branch(
+                context, condition, scope->dispatch->id, next_scope->id)) {
+            return false;
+        }
+        context->current = next_scope;
+        context->terminated = false;
+    }
+    return lower_branch(context, continuation->block->id);
+}
+
 static RccIrLowerValue lower_coroutine_await_expression(
     RccIrLowerContext* context, const Expr* expression,
     RccIrLowerWideValue* wide_result) {
@@ -37519,6 +38154,11 @@ static RccIrLowerValue lower_coroutine_await_expression(
         return lower_invalid_value();
     }
     context->terminated = true;
+    if (!lower_coroutine_capture_try_scopes(context, continuation) ||
+        !lower_coroutine_emit_try_resume_entry(context, continuation)) {
+        context->unsupported = true;
+        return lower_invalid_value();
+    }
     context->current = continuation->block;
     context->terminated = false;
     if (wide_result) {
@@ -38139,8 +38779,14 @@ static bool lower_coroutine_body_supported(
         size_t await_count_before_initializer = *body_await_count;
         const Decl* cleanup_indices[32];
         bool has_cleanup;
+        bool reference_local;
+        bool trivial_union;
         local = statement->decl;
         has_cleanup = local && local->var_cleanups != NULL;
+        reference_local = lower_coroutine_reference_frame_local_supported(
+            local);
+        trivial_union = local &&
+            lower_coroutine_trivial_union_supported(local->type);
         if (!local || local->kind != DECL_VAR ||
             local->var_is_global || local->var_is_static_local ||
             local->var_is_thread_local || local->var_is_block_extern ||
@@ -38150,21 +38796,25 @@ static bool lower_coroutine_body_supported(
             local->var_reference_temporary_owner ||
             (has_cleanup && local->type && local->type->is_volatile) ||
             (!lower_coroutine_scalar_frame_value_supported(local->type) &&
-             (!has_cleanup || !local->type ||
+             (!reference_local && !trivial_union &&
+              (!has_cleanup || !local->type ||
               (local->type->kind != TYPE_STRUCT &&
+               local->type->kind != TYPE_UNION &&
                local->type->kind != TYPE_ARRAY) ||
               !lower_storage_type_supported_internal(
-                  local->type, 0u))) ||
+                  local->type, 0u)))) ||
             (lower_cxx_type_has_destructor_cleanup(local->type) &&
              !has_cleanup) ||
             (has_cleanup &&
              !lower_temporary_cleanup_plan_list_supported(
                  local->var_cleanups, local, cleanup_indices, 0u,
-                 false))) {
+                 true))) {
             return false;
         }
         if (!lower_coroutine_count_expression_awaits(
                 local->var_init, body_await_count) ||
+            (reference_local &&
+             *body_await_count != await_count_before_initializer) ||
             (*body_await_count - await_count_before_initializer != 0u &&
              (!lower_coroutine_expression_liveness_supported(
                   local->var_init) ||
@@ -38295,23 +38945,20 @@ static bool lower_coroutine_body_supported(
         return true;
     }
     if (statement->kind == STMT_TRY) {
-        size_t await_count_before_try = *body_await_count;
-        bool found_return_before_try = *found_return;
+        size_t await_count_after_try_body;
         if (!statement->try_body || !statement->try_catches ||
             !lower_coroutine_body_supported(
                 statement->try_body, found_return, body_await_count,
-                inside_catch_handler) ||
-            *body_await_count != await_count_before_try ||
-            *found_return != found_return_before_try) {
+                inside_catch_handler)) {
             return false;
         }
+        await_count_after_try_body = *body_await_count;
         for (const CxxCatch* handler = statement->try_catches;
              handler; handler = handler->next) {
             if (!handler->body ||
                 !lower_coroutine_body_supported(
                     handler->body, found_return, body_await_count, true) ||
-                *body_await_count != await_count_before_try ||
-                *found_return != found_return_before_try) {
+                *body_await_count != await_count_after_try_body) {
                 return false;
             }
         }
@@ -38340,6 +38987,8 @@ static bool lower_coroutine_body_supported(
         statement->expr->type &&
         (statement->expr->type->kind == TYPE_VOID ||
          lower_coroutine_scalar_frame_value_supported(
+             statement->expr->type) ||
+         lower_coroutine_complex_frame_value_supported(
              statement->expr->type))) {
         size_t await_count_before_expression = *body_await_count;
         if (lower_coroutine_count_expression_awaits(
@@ -38373,6 +39022,41 @@ static bool lower_coroutine_body_supported(
     return false;
 }
 
+static bool lower_coroutine_statement_has_try(const Stmt* statement) {
+    if (!statement) return false;
+    switch (statement->kind) {
+        case STMT_TRY:
+            return true;
+        case STMT_BLOCK:
+            for (const StmtList* item = statement->block_stmts;
+                 item; item = item->next) {
+                if (lower_coroutine_statement_has_try(item->stmt)) {
+                    return true;
+                }
+            }
+            return false;
+        case STMT_IF:
+            return lower_coroutine_statement_has_try(statement->if_then) ||
+                lower_coroutine_statement_has_try(statement->if_else);
+        case STMT_WHILE:
+        case STMT_DO:
+            return lower_coroutine_statement_has_try(statement->while_body);
+        case STMT_FOR:
+            return lower_coroutine_statement_has_try(statement->for_init) ||
+                lower_coroutine_statement_has_try(statement->for_body);
+        case STMT_SWITCH:
+            return lower_coroutine_statement_has_try(statement->switch_body);
+        case STMT_CASE:
+            return lower_coroutine_statement_has_try(statement->case_stmt);
+        case STMT_DEFAULT:
+            return lower_coroutine_statement_has_try(statement->default_stmt);
+        case STMT_LABEL:
+            return lower_coroutine_statement_has_try(statement->label_stmt);
+        default:
+            return false;
+    }
+}
+
 static bool lower_coroutine_minimal_body_supported(
     const Stmt* statement, size_t* body_await_count,
     const char** reason_out) {
@@ -38386,7 +39070,7 @@ static bool lower_coroutine_minimal_body_supported(
         if (reason_out) {
             *reason_out =
                 "coroutine body supports scalar or cleanup-tracked local declarations, "
-                "void or discarded-scalar co_await expression statements, "
+                "void or discarded scalar/complex co_await expression statements, "
                 "and void co_return";
         }
         return false;
@@ -38455,7 +39139,9 @@ static bool lower_coroutine_minimal_function_supported(
     }
     if (declaration->func_this_param &&
         !lower_coroutine_scalar_frame_value_supported(
-            declaration->func_this_param->type)) {
+            declaration->func_this_param->type) &&
+        !lower_coroutine_reference_frame_local_supported(
+            declaration->func_this_param)) {
         if (reason_out) {
             *reason_out = "coroutine this parameter must be a scalar frame value";
         }
@@ -38464,8 +39150,10 @@ static bool lower_coroutine_minimal_function_supported(
     for (const DeclList* parameter = declaration->func_params;
          parameter; parameter = parameter->next) {
         if (!parameter->decl ||
-            !lower_coroutine_scalar_frame_value_supported(
-                parameter->decl->type)) {
+            (!lower_coroutine_scalar_frame_value_supported(
+                 parameter->decl->type) &&
+             !lower_coroutine_reference_frame_local_supported(
+                 parameter->decl))) {
             if (reason_out) {
                 *reason_out = "coroutine parameters must be scalar frame values";
             }
@@ -38515,6 +39203,22 @@ static bool lower_coroutine_minimal_function_supported(
             declaration->func_body, &body_await_count, &body_reason)) {
         if (reason_out) *reason_out = body_reason;
         return false;
+    }
+    if (body_await_count != 0u &&
+        lower_coroutine_statement_has_try(declaration->func_body)) {
+        for (const CxxCoroutineAwaitPlan* await_plan = plan->await_plans;
+             await_plan; await_plan = await_plan->next) {
+            if (!await_plan->is_initial_suspend &&
+                !await_plan->is_final_suspend &&
+                await_plan->awaiter_object_storage &&
+                lower_cxx_type_has_destructor_cleanup(
+                    await_plan->awaiter_type)) {
+                if (reason_out) {
+                    *reason_out = "suspend-spanning try requires trivial body awaiter lifetimes";
+                }
+                return false;
+            }
+        }
     }
     for (const CxxCoroutineAwaitPlan* await_plan = plan->await_plans;
          await_plan; await_plan = await_plan->next) {
@@ -38588,17 +39292,24 @@ static bool lower_coroutine_minimal_function_supported(
     }
     for (const CxxCoroutineFrameField* field = plan->frame_fields;
          field; field = field->next) {
+        bool reference_local = field->kind == CXX_COROUTINE_FRAME_LOCAL &&
+            lower_coroutine_reference_frame_local_supported(
+                field->declaration);
+        bool trivial_union = field->kind == CXX_COROUTINE_FRAME_LOCAL &&
+            lower_coroutine_trivial_union_supported(field->type);
         if ((field->kind == CXX_COROUTINE_FRAME_LOCAL &&
              ((!lower_coroutine_scalar_frame_value_supported(field->type) &&
+               !reference_local && !trivial_union &&
                (!field->declaration->var_cleanups ||
                 field->cleanup_active_offset == 0u ||
                 (field->type->kind != TYPE_STRUCT &&
+                 field->type->kind != TYPE_UNION &&
                  field->type->kind != TYPE_ARRAY) ||
                 !lower_storage_type_supported_internal(
                     field->type, 0u) ||
                 !lower_temporary_cleanup_plan_list_supported(
                     field->declaration->var_cleanups,
-                    field->declaration, cleanup_indices, 0u, false))) ||
+                    field->declaration, cleanup_indices, 0u, true))) ||
               (field->declaration->var_cleanups &&
                field->cleanup_active_offset == 0u))) ||
             (field->kind != CXX_COROUTINE_FRAME_PROMISE &&
@@ -38945,6 +39656,12 @@ static void lower_coroutine_release_context(
     while (context->coroutine_continuations) {
         RccIrLowerCoroutineContinuation* continuation =
             context->coroutine_continuations;
+        while (continuation->try_scopes) {
+            RccIrLowerCoroutineTryScope* scope =
+                continuation->try_scopes;
+            continuation->try_scopes = scope->previous;
+            rcc_free(scope);
+        }
         context->coroutine_continuations = continuation->next;
         rcc_free(continuation);
     }
@@ -39521,12 +40238,19 @@ static bool lower_coroutine_emit_resume_function(
             function, "coroutine.await.continue");
         new_continuation->dispatch = rcc_ir_block_add(
             function, "coroutine.await.dispatch");
-        if (!new_continuation->block || !new_continuation->dispatch) {
+        new_continuation->resume_entry = rcc_ir_block_add(
+            function, "coroutine.await.resume.entry");
+        if (!new_continuation->block || !new_continuation->dispatch ||
+            !new_continuation->resume_entry) {
             rcc_free(new_continuation);
             goto done;
         }
         new_continuation->next = context.coroutine_continuations;
         context.coroutine_continuations = new_continuation;
+    }
+    if (!lower_coroutine_register_active_cleanups(
+            &context, declaration)) {
+        goto done;
     }
     {
         RccIrLowerValue frame = lower_value(
@@ -39581,7 +40305,7 @@ static bool lower_coroutine_emit_resume_function(
             operands, 2u, NULL, 0u);
         if (!state_match) goto done;
         rcc_ir_set_predicate(state_match, RCC_IR_ICMP_EQ);
-        targets[0] = continuation->block->id;
+        targets[0] = continuation->resume_entry->id;
         targets[1] = next_dispatch->id;
         if (!lower_append(&context, RCC_IR_COND_BRANCH,
                           rcc_ir_type_void(), &state_match->result, 1u,
@@ -39599,14 +40323,26 @@ static bool lower_coroutine_emit_resume_function(
     context.current = body;
     context.terminated = false;
     (void)lower_expression(&context, initial->await_resume_call);
-    if (context.unsupported ||
-        !lower_coroutine_set_state(&context, UINT32_MAX) ||
-        !lower_coroutine_emit_awaiter_cleanup(&context, initial) ||
-        !lower_statement(&context, declaration->func_body) ||
-        !context.terminated) {
+    if (context.unsupported) {
         if (error && error_size != 0u && error[0] == '\0') {
             snprintf(error, error_size,
-                     "coroutine body lowering failed");
+                     "initial await_resume lowering failed");
+        }
+        goto done;
+    }
+    if (!lower_coroutine_set_state(&context, UINT32_MAX)) goto done;
+    if (!lower_coroutine_emit_awaiter_cleanup(&context, initial)) goto done;
+    if (!lower_statement(&context, declaration->func_body)) {
+        if (error && error_size != 0u && error[0] == '\0') {
+            snprintf(error, error_size,
+                     "coroutine body statement lowering failed");
+        }
+        goto done;
+    }
+    if (!context.terminated) {
+        if (error && error_size != 0u && error[0] == '\0') {
+            snprintf(error, error_size,
+                     "coroutine body did not terminate");
         }
         goto done;
     }

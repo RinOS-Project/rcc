@@ -1584,6 +1584,8 @@ struct Stmt {
             CxxCatch* try_catches;
             int try_frame_offset;
             int try_frame_size;
+            size_t try_coroutine_frame_offset;
+            bool try_coroutine_frame_offset_valid;
         };
 
         /* STMT_THROW */

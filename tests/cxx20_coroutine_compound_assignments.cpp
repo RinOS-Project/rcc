@@ -21,6 +21,10 @@ int rcc_coroutine_compound_lvalue_results[3];
 float rcc_coroutine_compound_float_result;
 int rcc_coroutine_compound_pointer_result;
 long long rcc_coroutine_compound_wide_results[3];
+int rcc_coroutine_compound_narrow_wide_result;
+volatile int rcc_coroutine_compound_volatile_value;
+_Atomic int rcc_coroutine_compound_atomic_value;
+float _Complex rcc_coroutine_compound_complex_value;
 }
 
 struct rcc_coroutine_compound_promise;
@@ -206,4 +210,30 @@ extern "C" void rcc_coroutine_compound_wide_left_shift()
     long long value = 7;
     value <<= co_await rcc_coroutine_compound_int_awaiter{3};
     rcc_coroutine_compound_wide_results[2] = value;
+}
+
+extern "C" void rcc_coroutine_compound_narrow_wide_rhs()
+{
+    int value = 10;
+    value += co_await rcc_coroutine_compound_wide_awaiter{
+        0x100000002ll};
+    rcc_coroutine_compound_narrow_wide_result = value;
+}
+
+extern "C" void rcc_coroutine_compound_volatile_add()
+{
+    rcc_coroutine_compound_volatile_value +=
+        co_await rcc_coroutine_compound_int_awaiter{5};
+}
+
+extern "C" void rcc_coroutine_compound_atomic_add()
+{
+    rcc_coroutine_compound_atomic_value +=
+        co_await rcc_coroutine_compound_int_awaiter{7};
+}
+
+extern "C" void rcc_coroutine_compound_complex_add()
+{
+    rcc_coroutine_compound_complex_value +=
+        co_await rcc_coroutine_compound_float_awaiter{2.25f};
 }

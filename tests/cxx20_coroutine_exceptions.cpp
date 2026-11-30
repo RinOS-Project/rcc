@@ -16,7 +16,9 @@ int rcc_coroutine_exception_caught_value;
 int rcc_coroutine_exception_local_destroy_count;
 int rcc_coroutine_exception_payload_destroy_count;
 int rcc_coroutine_exception_protocol_stage;
+int rcc_coroutine_exception_throw_from_awaiter_destructor;
 int rcc_coroutine_exception_awaiter_destroy_count;
+int rcc_coroutine_exception_caught_after_suspend;
 void* rcc_coroutine_exception_last_frame;
 }
 
@@ -35,8 +37,11 @@ struct rcc_coroutine_exception_suspending_awaiter {
 };
 
 struct rcc_coroutine_exception_throwing_protocol_awaiter {
-    ~rcc_coroutine_exception_throwing_protocol_awaiter() noexcept {
+    ~rcc_coroutine_exception_throwing_protocol_awaiter() noexcept(false) {
         ++rcc_coroutine_exception_awaiter_destroy_count;
+        if (rcc_coroutine_exception_throw_from_awaiter_destructor) {
+            throw 89;
+        }
     }
     bool await_ready() const {
         if (rcc_coroutine_exception_protocol_stage == 1) throw 61;
@@ -154,6 +159,52 @@ void rcc_coroutine_throw_class_after_suspend() {
 
 void rcc_coroutine_protocol_throw() {
     co_await rcc_coroutine_exception_throwing_protocol_awaiter{};
+    co_return;
+}
+
+void rcc_coroutine_try_across_suspend() {
+    try {
+        co_await rcc_coroutine_exception_suspending_awaiter{};
+        throw 97;
+    } catch (int value) {
+        rcc_coroutine_exception_caught_after_suspend = value;
+    }
+    co_return;
+}
+
+extern "C" void rcc_coroutine_try_co_return() {
+    try {
+        co_await rcc_coroutine_exception_suspending_awaiter{};
+        co_return;
+    } catch (int value) {
+        rcc_coroutine_exception_caught_after_suspend = value;
+    }
+    co_return;
+}
+
+extern "C" void rcc_coroutine_nested_try_across_suspend() {
+    try {
+        try {
+            co_await rcc_coroutine_exception_suspending_awaiter{};
+            co_await rcc_coroutine_exception_suspending_awaiter{};
+            throw 98;
+        } catch (int value) {
+            rcc_coroutine_exception_caught_after_suspend = value;
+        }
+    } catch (int value) {
+        rcc_coroutine_exception_caught_after_suspend = value + 1;
+    }
+    co_return;
+}
+
+extern "C" void rcc_coroutine_try_cleanup_across_suspend() {
+    try {
+        rcc_coroutine_exception_tracked_local local{};
+        co_await rcc_coroutine_exception_suspending_awaiter{};
+        throw 99;
+    } catch (int value) {
+        rcc_coroutine_exception_caught_after_suspend = value;
+    }
     co_return;
 }
 
