@@ -188,6 +188,10 @@ struct CxxClass {
         bool is_final;
         struct CxxMember* next;
     } *members;
+    /* Dependent class-scope assertions are checked after class-template
+     * argument substitution. */
+    Decl** static_assertions;
+    int static_assertion_count;
     /* Defaulted hidden-friend comparisons are namespace functions for lookup,
      * but their bodies need the completed class layout. Keep them separate
      * from member lookup while the class is being completed. */

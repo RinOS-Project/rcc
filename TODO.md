@@ -15369,5 +15369,19 @@ Continue in this order:
       initializers while earlier awaiter temporaries remain live in the same
       multi-await full-expression; throwing cleanup combinations across nested
       body/final-suspend/destruction paths; and additional nested/multiple-await
-      expression, value, and i686 wide-scalar forms. Keep each fail-closed
-      shape open until its lowering and runtime behavior are implemented.
+      expression, value, and i686 wide-scalar forms. Finish SDK
+      `<coroutine>`/`generator` header integration as well: the current direct
+      header compile reaches C++20 constructs in `libcxx/concepts.h` that still
+      fail during dependent `decltype` and constrained member parsing. Keep each
+      fail-closed shape open until parsing, lowering, and runtime behavior pass.
+
+## C++ class-scope static assertions
+
+- [ ] **RCC-CXX-CLASS-SCOPE-STATIC-ASSERT-01 / P2 / M** — Complete class-scope
+      `static_assert` lookup and template semantics for dependent static member
+      values, non-static member/type names, access control, and substitution of
+      referenced class members. The current support handles ordinary constant
+      expressions and direct type/non-type template parameters, but must not
+      accept or reject member-dependent assertions based on the primary
+      template declaration. **Acceptance:** positive and negative cases for
+      member references and dependent specializations on i686 and x86_64.

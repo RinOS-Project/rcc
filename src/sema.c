@@ -42173,6 +42173,10 @@ static void sema_decl_impl(Decl* decl) {
 
     switch (decl->kind) {
         case DECL_STATIC_ASSERT: {
+            if (sema_cxx_expression_is_dependent(
+                    decl->static_assert_expr)) {
+                break;
+            }
             Type* condition_type = sema_expr(decl->static_assert_expr);
             SemaConstexprScalar condition;
             if (!condition_type ||

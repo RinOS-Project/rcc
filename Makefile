@@ -25387,6 +25387,19 @@ test-static-assert: $(RCC_TARGET)
 	$(GREP) -q "static assertion failed" $(TEST_OUT)/static_assert_fail.log
 	@echo "C17 static assertion test completed"
 
+.PHONY: test-cxx-class-static-assert
+test-cxx-class-static-assert: $(RCXX_TARGET)
+	$(call MKDIR_P,$(TEST_OUT))
+	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -fsyntax-only tests/cxx_class_static_assert.cpp
+	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -fsyntax-only tests/cxx_class_static_assert.cpp
+	$(call EXPECT_FAILURE,./$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -fsyntax-only tests/cxx_class_static_assert_invalid.cpp,$(TEST_OUT)/cxx-class-static-assert-invalid.log)
+	$(GREP) -F -q "static assertion failed: Value must be positive" $(TEST_OUT)/cxx-class-static-assert-invalid.log
+	$(call EXPECT_FAILURE,./$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -fsyntax-only tests/cxx_class_static_assert_invalid.cpp,$(TEST_OUT)/cxx-class-static-assert-invalid-x64.log)
+	$(GREP) -F -q "static assertion failed: Value must be positive" $(TEST_OUT)/cxx-class-static-assert-invalid-x64.log
+	$(call EXPECT_FAILURE,./$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -fsyntax-only tests/cxx_class_static_assert_nondependent_invalid.cpp,$(TEST_OUT)/cxx-class-static-assert-nondependent-invalid.log)
+	$(GREP) -F -q "static assertion failed: RinOS int is not 64 bits" $(TEST_OUT)/cxx-class-static-assert-nondependent-invalid.log
+	@echo "C++ class-scope static assertion tests completed"
+
 test-manifest: $(RCC_TARGET) $(RCXX_TARGET) $(RLD_TARGET)
 	$(call MKDIR_P,$(TEST_OUT))
 	$(CC) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/build_manifest_test \

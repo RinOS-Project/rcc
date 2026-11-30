@@ -31,6 +31,7 @@ extern Expr* parse_logical_or_expression(void);
  * instantiated types are resolved by the later template semantic phase. */
 static CxxTemplate* active_template;
 static unsigned function_parameter_type_parse_depth;
+static unsigned class_static_assert_binding_depth;
 static CxxNamespace* active_namespace;
 static CxxClass* active_class;
 static CxxClass* active_template_class_definition;
@@ -1829,19 +1830,41 @@ void rcc_parser_cxx_end_constructor_initializer_parameters(void) {
 }
 
 void rcc_parser_cxx_bind_value_identifier(Expr* expression) {
-    if (constructor_initializer_parameter_binding_depth == 0u ||
-        !expression || expression->kind != EXPR_IDENT ||
+    if (!expression || expression->kind != EXPR_IDENT ||
         !expression->ident_name) {
         return;
     }
-    for (CxxParserValueBinding* binding = active_value_bindings;
-         binding; binding = binding->next) {
-        if (!binding->name ||
-            strcmp(binding->name, expression->ident_name) != 0) {
+    if (constructor_initializer_parameter_binding_depth != 0u) {
+        for (CxxParserValueBinding* binding = active_value_bindings;
+             binding; binding = binding->next) {
+            if (!binding->name ||
+                strcmp(binding->name, expression->ident_name) != 0) {
+                continue;
+            }
+            expression->ident_decl = binding->declaration;
+            expression->type = binding->type;
+            return;
+        }
+    }
+    if (class_static_assert_binding_depth == 0u) return;
+    /* Unqualified names in a class-scope constant expression are looked up
+     * in the members already declared in that class. In particular, bind
+     * static data members here so semantic analysis does not treat them as
+     * unrelated namespace identifiers. */
+    for (struct CxxMember* member = active_class ? active_class->members : NULL;
+         member; member = member->next) {
+        Decl* declaration = member->decl;
+        const char* member_name;
+        const char* separator;
+        if (!member->is_static || member->method || !declaration ||
+            declaration->kind != DECL_VAR || !declaration->name) {
             continue;
         }
-        expression->ident_decl = binding->declaration;
-        expression->type = binding->type;
+        separator = strrchr(declaration->name, ':');
+        member_name = separator ? separator + 1 : declaration->name;
+        if (strcmp(member_name, expression->ident_name) != 0) continue;
+        expression->ident_decl = declaration;
+        expression->type = declaration->type;
         return;
     }
 }
@@ -14270,6 +14293,24 @@ static void cxx_class_record_hidden_friend_template(CxxClass* cls,
     cls->hidden_friend_templates[cls->hidden_friend_template_count++] = tmpl;
 }
 
+static void cxx_class_add_static_assertion(CxxClass* cls, Decl* assertion) {
+    if (!cls || !assertion || cls->static_assertion_count == INT_MAX) {
+        if (assertion) {
+            rcc_error(assertion->loc,
+                      "too many static assertions in class '%s'",
+                      cls && cls->name ? cls->name : "<anonymous>");
+        }
+        return;
+    }
+    cls->static_assertions = ast_arena_grow(
+        cls->static_assertions,
+        sizeof(cls->static_assertions[0]) *
+            (size_t)cls->static_assertion_count,
+        sizeof(cls->static_assertions[0]) *
+            (size_t)(cls->static_assertion_count + 1));
+    cls->static_assertions[cls->static_assertion_count++] = assertion;
+}
+
 static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
     SourceLoc loc = peek()->loc;
     int explicit_alignment = 0;
@@ -14289,6 +14330,35 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
     const char* deprecated_message = NULL;
     bool is_deprecated = take_cxx_deprecated(&deprecated_message);
     bool is_no_unique_address = take_cxx_no_unique_address();
+
+    if (check(TOK_STATIC_ASSERT)) {
+        SourceLoc assertion_loc = advance()->loc;
+        Expr* condition;
+        Token* message = NULL;
+        Decl* assertion;
+
+        expect(TOK_LPAREN, "(");
+        if (class_static_assert_binding_depth == UINT_MAX) {
+            rcc_fatal("class static assertion binding nesting exceeds compiler limits");
+        }
+        ++class_static_assert_binding_depth;
+        condition = parse_assignment_expression();
+        --class_static_assert_binding_depth;
+        if (match(TOK_COMMA)) {
+            message = expect(TOK_STRING_LIT, "static assertion message");
+        }
+        expect(TOK_RPAREN, ")");
+        expect(TOK_SEMICOLON, ";");
+        assertion = decl_static_assert(
+            condition, message ? message->value.str_val : NULL,
+            assertion_loc);
+        if (rcc_parser_cxx_expression_is_dependent(condition)) {
+            cxx_class_add_static_assertion(cls, assertion);
+        } else if (active_ast) {
+            ast_add_decl(active_ast, assertion);
+        }
+        return;
+    }
 
     if (is_weak) {
         rcc_error(loc, "[[gnu::weak]] requires a file-scope declaration");
@@ -27731,6 +27801,24 @@ static Type* instantiate_class_template_for_owner(
                 substitution_argument_count, substitution_value_args,
                 substitution_value_present),
             alias->access, alias->loc);
+    }
+    for (int assertion_index = 0;
+         assertion_index < definition->static_assertion_count;
+         ++assertion_index) {
+        Decl* assertion_pattern =
+            definition->static_assertions[assertion_index];
+        Expr* assertion_expression = cxx_template_clone_expr_with_values(
+            tmpl, assertion_pattern->static_assert_expr,
+            substitution_arguments, substitution_argument_count,
+            substitution_value_args, substitution_value_present);
+        Decl* assertion = decl_static_assert(
+            assertion_expression, assertion_pattern->static_assert_message,
+            assertion_pattern->loc);
+        if (rcc_parser_cxx_expression_is_dependent(assertion_expression)) {
+            cxx_class_add_static_assertion(instance, assertion);
+        } else if (active_ast) {
+            ast_add_decl(active_ast, assertion);
+        }
     }
     for (TypeParam* field = definition->fields; field; field = field->next) {
     cxx_class_add_field_initializer(
