@@ -15364,8 +15364,7 @@ Continue in this order:
       required by C++20. `test-cxx20-coroutine-final-suspend-boundary` checks
       the diagnostic on i686 and x86-64.
 - [ ] Complete the remaining coroutine interaction shapes: throwing cleanup
-      combinations during resume-time body exception unwinding and final-suspend
-      protocol execution; and
+      combinations during resume-time body exception unwinding; and
       additional nested/multiple-await expression, value, and i686 wide-scalar
       forms. Finish SDK
       `<coroutine>`/`generator` header integration as well: the current direct

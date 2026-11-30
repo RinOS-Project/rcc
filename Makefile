@@ -4702,6 +4702,16 @@ test-cxx20-coroutine-final-suspend-boundary: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-x64.log)
 	$(GREP) -F -q 'co_await promise.final_suspend() must be non-throwing' \
 		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-x64.log
+	$(call EXPECT_FAILURE,$(RCXX_SHELL_TARGET) --target i686-unknown-rinos \
+		-std=c++20 -fsyntax-only tests/cxx20_coroutine_throwing_final_suspend_destructor.cpp, \
+		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-dtor-x86.log)
+	$(GREP) -F -q 'co_await promise.final_suspend() must be non-throwing' \
+		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-dtor-x86.log
+	$(call EXPECT_FAILURE,$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos \
+		-std=c++20 -fsyntax-only tests/cxx20_coroutine_throwing_final_suspend_destructor.cpp, \
+		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-dtor-x64.log)
+	$(GREP) -F -q 'co_await promise.final_suspend() must be non-throwing' \
+		$(TEST_OUT)/cxx20-coroutine-exceptions-runtime/final-suspend-dtor-x64.log
 	@echo "C++20 coroutine final-suspend constraints verified"
 
 $(TEST_OUT)/cxx20-coroutine-compound-assignments-runtime/verified-backend-asm$(EXE_SUFFIX): \
