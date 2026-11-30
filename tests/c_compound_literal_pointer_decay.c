@@ -29,6 +29,18 @@ static int literal_storage_is_writable(void) {
     return 0;
 }
 
+/* A file-scope compound literal has static storage and is an address constant. */
+static int *static_literal = (int[]){ 4, 5, 6 };
+static int *static_sized = (int[3]){ [2] = 9 };
+
+static int file_scope_literal_is_address_constant(void) {
+    if (static_literal[0] != 4 || static_literal[2] != 6) return 7;
+    if (static_sized[2] != 9 || static_sized[0] != 0) return 8;
+    static_literal[1] = 50;
+    if (static_literal[1] != 50) return 9;
+    return 0;
+}
+
 int main(void) {
     int result = sized_literal_decays_to_pointer();
     if (result) return result;
@@ -36,5 +48,7 @@ int main(void) {
     if (result) return result;
     result = designated_unsized_literal_extent();
     if (result) return result;
-    return literal_storage_is_writable();
+    result = literal_storage_is_writable();
+    if (result) return result;
+    return file_scope_literal_is_address_constant();
 }

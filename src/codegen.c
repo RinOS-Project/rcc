@@ -2313,6 +2313,13 @@ static bool codegen_emit_static_initializer(Module* mod, Type* type,
         memcpy(mod->data.data + offset, string->str_val, copy_size);
         return true;
     }
+    /* An array compound literal used as an object pointer is an address constant
+     * (its static storage is materialized by codegen_static_address). */
+    if (type->kind == TYPE_PTR && !type->cxx_is_member_pointer &&
+        initializer->kind == EXPR_COMPOUND && initializer->compound_type &&
+        initializer->compound_type->kind == TYPE_ARRAY) {
+        return codegen_emit_static_pointer(mod, type, initializer, offset);
+    }
     if (initializer->kind == EXPR_COMPOUND) {
         if (type->kind == TYPE_ARRAY) {
             int64_t cursor = 0;
