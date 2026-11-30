@@ -23,6 +23,7 @@ int rcc_coroutine_exception_tracked_awaiter_destroy_count;
 int rcc_coroutine_exception_destroy_throw_count;
 int rcc_coroutine_exception_destroy_promise_count;
 int rcc_coroutine_exception_throw_from_destroy_awaiter;
+int rcc_coroutine_exception_throw_from_destroy_promise;
 int rcc_coroutine_exception_caught_after_suspend;
 void* rcc_coroutine_exception_last_frame;
 }
@@ -73,8 +74,9 @@ struct rcc_coroutine_exception_throwing_destroy_awaiter {
 };
 
 struct rcc_coroutine_exception_promise {
-    ~rcc_coroutine_exception_promise() noexcept {
+    ~rcc_coroutine_exception_promise() noexcept(false) {
         ++rcc_coroutine_exception_destroy_promise_count;
+        if (rcc_coroutine_exception_throw_from_destroy_promise) throw 199;
     }
     void get_return_object() noexcept {
         rcc_coroutine_exception_last_frame =

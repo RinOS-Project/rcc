@@ -30,6 +30,7 @@ extern int rcc_coroutine_exception_payload_destroy_count;
 extern int rcc_coroutine_exception_destroy_promise_count;
 extern int rcc_coroutine_exception_destroy_awaiter_count;
 extern int rcc_coroutine_exception_throw_from_destroy_awaiter;
+extern int rcc_coroutine_exception_throw_from_destroy_promise;
 extern int rcc_coroutine_exception_protocol_stage;
 extern int rcc_coroutine_exception_throw_from_awaiter_destructor;
 extern int rcc_coroutine_exception_caught_after_suspend;
@@ -87,6 +88,7 @@ int main(int argc, char** argv)
     rcc_coroutine_exception_destroy_promise_count = 0;
     rcc_coroutine_exception_destroy_awaiter_count = 0;
     rcc_coroutine_exception_throw_from_destroy_awaiter = 0;
+    rcc_coroutine_exception_throw_from_destroy_promise = 0;
     rcc_coroutine_exception_protocol_stage = 0;
     rcc_coroutine_exception_throw_from_awaiter_destructor = 0;
     rcc_coroutine_exception_awaiter_destroy_count = 0;
@@ -239,5 +241,29 @@ int main(int argc, char** argv)
     CHECK(rcc_coroutine_exception_destroy_awaiter_count == 1, 59);
     CHECK(rcc_coroutine_exception_local_destroy_count == 1, 60);
     CHECK(rcc_coroutine_exception_destroy_promise_count == 1, 61);
+
+    rcc_coroutine_exception_last_frame = NULL;
+    rcc_coroutine_exception_local_destroy_count = 0;
+    rcc_coroutine_exception_destroy_promise_count = 0;
+    rcc_coroutine_exception_destroy_awaiter_count = 0;
+    rcc_coroutine_exception_throw_from_destroy_awaiter = 0;
+    rcc_coroutine_destroy_throwing_awaiter();
+    CHECK(rcc_coroutine_exception_last_frame != NULL, 62);
+    rcc_coroutine_exception_throw_from_destroy_promise = 1;
+    {
+        RinTestCppExceptionFrame frame;
+        memset(&frame, 0, sizeof(frame));
+        rin_cpp_exception_install(&frame);
+        if (setjmp(frame.env) == 0) {
+            rin_coro_destroy(rcc_coroutine_exception_last_frame);
+            return 63;
+        }
+        CHECK(frame.value == 199u, 64);
+    }
+    rcc_coroutine_exception_last_frame = NULL;
+    rcc_coroutine_exception_throw_from_destroy_promise = 0;
+    CHECK(rcc_coroutine_exception_destroy_awaiter_count == 1, 65);
+    CHECK(rcc_coroutine_exception_local_destroy_count == 1, 66);
+    CHECK(rcc_coroutine_exception_destroy_promise_count == 1, 67);
     return 0;
 }

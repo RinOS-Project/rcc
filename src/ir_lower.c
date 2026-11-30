@@ -39195,7 +39195,7 @@ static bool lower_coroutine_minimal_function_supported(
          (promise->var_cleanup || !promise->var_cleanups ||
           !lower_temporary_cleanup_plan_list_supported(
               promise->var_cleanups, promise, cleanup_indices, 0u,
-              false)))) {
+              true)))) {
         if (reason_out) {
             *reason_out = "promise destructor cleanup is not supported by the coroutine destroy entry";
         }
