@@ -1971,7 +1971,7 @@ test-cxx-rinos-header-identity: $(RCXX_TARGET)
 	@echo "C++ RinOS uchar/wchar/locale tag identity tested"
 
 .PHONY: test-c23-bitint test-c23-bitint-promotions test-c23-bitint-float-conversion test-c23-embed
-test-c23: $(RCC_TARGET) test-c23-bitint test-c23-bitint-promotions test-c23-bitint-float-conversion test-c23-nullptr test-c23-empty-initializer test-c23-typeof-type-name test-c23-vla-declarator-order test-c23-va-start test-c23-preprocessor-elifdef test-c23-stdckdint test-c23-stdbit-bitint test-c23-embed test-c23-noreturn-attribute test-c23-nodiscard-attribute test-c23-deprecated-attribute test-c23-maybe-unused-attribute test-c23-fallthrough-attribute test-c23-function-type-attributes test-c23-utf8-character-literals
+test-c23: $(RCC_TARGET) test-c23-bitint test-c23-bitint-promotions test-c23-bitint-float-conversion test-c23-nullptr test-c23-empty-initializer test-c23-typeof-type-name test-c23-typeof-evaluation-once test-c23-vla-declarator-order test-c23-va-start test-c23-preprocessor-elifdef test-c23-stdckdint test-c23-stdbit-bitint test-c23-embed test-c23-noreturn-attribute test-c23-nodiscard-attribute test-c23-deprecated-attribute test-c23-maybe-unused-attribute test-c23-fallthrough-attribute test-c23-function-type-attributes test-c23-utf8-character-literals
 	@echo "RCC C23 _BitInt, UTF-8 character literals, nullptr, empty-initialization, typeof, attributes, and binary-resource regressions completed"
 
 .PHONY: test-c23-utf8-character-literals
@@ -2655,6 +2655,16 @@ test-c23-vla-declarator-order: $(RCC_TARGET)
 	gcc -std=c2x -Wall -Wextra -Werror -o $(TEST_OUT)/c23-vla-declarator-order/gcc-host tests/c23_vla_declarator_order.c
 	$(TEST_OUT)/c23-vla-declarator-order/gcc-host
 	@echo "RCC C23 VLA declarator evaluation and saved typedef-bound regressions passed"
+
+test-c23-typeof-evaluation-once: $(RCC_TARGET)
+	$(call MKDIR_P,$(TEST_OUT)/c23-typeof-evaluation-once)
+	$(RCC_TARGET) --target i686-unknown-rinos -std=c23 -c -o $(TEST_OUT)/c23-typeof-evaluation-once/x86.ro tests/c23_typeof_evaluation_once.c
+	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c23 -c -o $(TEST_OUT)/c23-typeof-evaluation-once/x64.ro tests/c23_typeof_evaluation_once.c
+	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c23 -S -o $(TEST_OUT)/c23-typeof-evaluation-once/x64.s tests/c23_typeof_evaluation_once.c
+	$(RCC_TARGET) --target i686-unknown-rinos -std=c23 -fverified-backend -c -o $(TEST_OUT)/c23-typeof-evaluation-once/x86-verified.ro tests/c23_typeof_evaluation_once.c
+	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c23 -fverified-backend -c -o $(TEST_OUT)/c23-typeof-evaluation-once/x64-verified.ro tests/c23_typeof_evaluation_once.c
+	$(CC) -o $(TEST_OUT)/c23-typeof-evaluation-once/x64-host $(TEST_OUT)/c23-typeof-evaluation-once/x64.s
+	$(TEST_OUT)/c23-typeof-evaluation-once/x64-host
 
 test-c23-typeof-type-name: $(RCC_TARGET)
 	$(call MKDIR_P,$(TEST_OUT)/c23-typeof-type-name)
