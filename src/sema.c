@@ -176,9 +176,16 @@ void rcc_sema_queue_completed_function_template_body(Decl* declaration) {
                 registered->func_body = declaration->func_body;
                 registered->func_is_defined = declaration->func_is_defined;
             }
-            declaration->func_body = NULL;
+            /* Keep the body on the completing declaration as well.
+             * Callers that resolved the method through its class
+             * (qualified member calls, constant evaluation) hold this
+             * declaration rather than the registered one; nulling its
+             * body left it unusable after the body was materialized.
+             * The shared tree is analyzed once, through the registered
+             * declaration queued below. */
             declaration->func_template_body_deferred = false;
             declaration->func_class_template_body_source_method = NULL;
+            declaration->func_template_body_queued_for_sema = true;
             declaration = registered;
             if (declaration->func_template_body_queued_for_sema ||
                 declaration->func_template_body_sema_analyzed) {
@@ -767,9 +774,23 @@ static bool sema_cxx_expression_is_dependent(const Expr* expression) {
            rcc_parser_cxx_expression_is_dependent(expression);
 }
 
+static bool sema_expr_tree_has_dependent_type(const Expr* expr,
+                                              unsigned depth);
+
 static Type* sema_dependent_expression_type(void) {
     Type* type = type_struct("__rcc_dependent_expression");
     if (type) type->cxx_dependent = true;
+    return type;
+}
+
+/* A scalar stand-in for the result of an access into a dependent
+ * object: arithmetic-shaped so concrete checks on the surrounding
+ * expression pass as they do for a plain int, but marked dependent so
+ * a chained member access or call defers instead of inspecting it. */
+static Type* sema_dependent_scalar_type(void) {
+    Type* type = ast_arena_alloc(sizeof(*type));
+    *type = *type_int;
+    type->cxx_dependent = true;
     return type;
 }
 static bool sema_noexcept_expr(Expr* expression);
@@ -1607,6 +1628,81 @@ static void sema_cxx_adl_append_candidate(
     candidates->declarations[candidates->count++] = declaration;
 }
 
+/* The canonical class type for a struct/union type that reached sema
+ * through the plain tag registry (no C++ class link), or NULL.  Friend
+ * function parameters of the enclosing class are the common source:
+ * their types spell the injected class name but resolve to a bare tag
+ * type, which would otherwise hide the class's methods, hidden
+ * friends, and associated namespace from lookup. */
+/* Whether `target` is `derived` itself or one of its base classes.
+ * Class identity is compared by object, by canonical type, and by tag,
+ * because pattern and instance class objects for one class coexist. */
+static bool sema_cxx_class_is_same_or_base(CxxClass* target,
+                                           CxxClass* derived) {
+    CxxClass* queue[32];
+    int count = 0;
+    int index = 0;
+    if (!target || !derived) return false;
+    queue[count++] = derived;
+    while (index < count) {
+        CxxClass* current = queue[index++];
+        if (current == target ||
+            (current->type && target->type &&
+             current->type == target->type) ||
+            (current->type && target->type && current->type->tag &&
+             target->type->tag &&
+             strcmp(current->type->tag, target->type->tag) == 0)) {
+            return true;
+        }
+        for (int base_index = 0; base_index < current->base_count;
+             ++base_index) {
+            CxxClass* base = current->bases[base_index].base;
+            bool seen = false;
+            if (!base) continue;
+            for (int seen_index = 0; seen_index < count; ++seen_index) {
+                if (queue[seen_index] == base) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen && count < (int)(sizeof(queue) / sizeof(queue[0]))) {
+                queue[count++] = base;
+            }
+        }
+    }
+    return false;
+}
+
+static Type* sema_cxx_tag_class_type(Type* type) {
+    Type* class_type;
+    if (!type || (type->kind != TYPE_STRUCT && type->kind != TYPE_UNION) ||
+        type->cxx_class || !type->tag) {
+        return NULL;
+    }
+    class_type = rcc_parser_cxx_find_class_type(type->tag);
+    if (!class_type) {
+        class_type = rcc_parser_cxx_find_template_class_type(type->tag);
+    }
+    if (!class_type) {
+        for (CxxNamespace* ns = current_cxx_namespace; ns && !class_type;
+             ns = ns->parent) {
+            const char* ns_name = cxx_namespace_qualified_name(ns);
+            char qualified[512];
+            if (!ns_name || !*ns_name) continue;
+            if (snprintf(qualified, sizeof(qualified), "%s::%s",
+                         ns_name, type->tag) >= (int)sizeof(qualified)) {
+                continue;
+            }
+            class_type = rcc_parser_cxx_find_class_type(qualified);
+            if (!class_type) {
+                class_type =
+                    rcc_parser_cxx_find_template_class_type(qualified);
+            }
+        }
+    }
+    return class_type && class_type->cxx_class ? class_type : NULL;
+}
+
 static void sema_cxx_adl_append_type(SemaCxxAdlTypes* types, Type* type) {
     size_t capacity;
 
@@ -1649,6 +1745,12 @@ static void sema_cxx_adl_append_type(SemaCxxAdlTypes* types, Type* type) {
         types->capacity = capacity;
     }
     types->types[types->count++] = type;
+    {
+        /* A bare tag type for a known class also associates the class
+         * itself, so its hidden friends and namespace participate. */
+        Type* class_type = sema_cxx_tag_class_type(type);
+        if (class_type) sema_cxx_adl_append_type(types, class_type);
+    }
     if (type->cxx_template && type->cxx_template->enclosing_class &&
         type->cxx_template->enclosing_class->type) {
         /* A member template used as a template-template argument contributes
@@ -2093,6 +2195,23 @@ static Symbol* sema_cxx_lookup_qualified_name(const char* name,
     final_name = separator + 2;
     if (!*final_name) goto done;
     namespace = cxx_namespace_find(global_namespace, buffer);
+    if (!namespace) {
+        /* The path may be relative to the use site's namespace
+         * (`ranges::iter_move` inside namespace std names
+         * std::ranges::iter_move).  Retry with each enclosing
+         * namespace of the current one prepended. */
+        for (CxxNamespace* scope = current_cxx_namespace; scope && !namespace;
+             scope = scope->parent) {
+            const char* scope_name = cxx_namespace_qualified_name(scope);
+            char prefixed[1024];
+            if (!scope_name || !*scope_name) continue;
+            if (snprintf(prefixed, sizeof(prefixed), "%s::%s",
+                         scope_name, buffer) >= (int)sizeof(prefixed)) {
+                continue;
+            }
+            namespace = cxx_namespace_find(global_namespace, prefixed);
+        }
+    }
     if (!namespace) goto done;
     result = sema_cxx_lookup_namespace(namespace, final_name, &visited,
                                        use_loc);
@@ -2138,6 +2257,8 @@ static Symbol* sema_cxx_lookup_name(const char* name, SourceLoc use_loc) {
     return direct_symbol;
 }
 
+static Type* sema_cxx_lookup_qualified_type(const char* name);
+
 static Decl* sema_cxx_lookup_qualified_static_method(const char* name,
                                                      SourceLoc use_loc) {
     const char* separator;
@@ -2160,9 +2281,51 @@ static Decl* sema_cxx_lookup_qualified_static_method(const char* name,
     memcpy(owner_name, name, owner_length);
     owner_name[owner_length] = '\0';
     owner_symbol = symtab_lookup(g_symtab, owner_name);
+    owner_type = owner_symbol && owner_symbol->kind == SYM_TYPE
+        ? owner_symbol->type : NULL;
+    if (!owner_type) {
+        owner_type = rcc_parser_lookup_type(owner_name);
+    }
+    if (!owner_type) {
+        owner_type = rcc_parser_cxx_find_class_type(owner_name);
+    }
+    if (!owner_type) {
+        owner_type = rcc_parser_cxx_find_instance_class_type(owner_name);
+    }
+    if (!owner_type) {
+        /* The owner is usually written relative to the use site
+         * (`thread::hardware_concurrency` inside namespace std), while
+         * the class registry keys classes by their fully qualified
+         * name.  Retry with the current namespace chain prepended. */
+        for (CxxNamespace* ns = current_cxx_namespace; ns && !owner_type;
+             ns = ns->parent) {
+            const char* ns_name = cxx_namespace_qualified_name(ns);
+            char* qualified;
+            size_t qualified_length;
+            if (!ns_name || !*ns_name) continue;
+            qualified_length = strlen(ns_name) + 2u + owner_length;
+            qualified = rcc_alloc(qualified_length + 1u);
+            snprintf(qualified, qualified_length + 1u, "%s::%s",
+                     ns_name, owner_name);
+            owner_type = rcc_parser_lookup_type(qualified);
+            if (!owner_type) {
+                owner_type = rcc_parser_cxx_find_class_type(qualified);
+            }
+            if (!owner_type) {
+                owner_type =
+                    rcc_parser_cxx_find_instance_class_type(qualified);
+            }
+            rcc_free(qualified);
+        }
+    }
+    if (!owner_type) {
+        /* Same multi-segment owner path fallback as the static data
+         * member lookup: split the path and walk nested types from
+         * the resolved head. */
+        owner_type = sema_cxx_lookup_qualified_type(owner_name);
+    }
     rcc_free(owner_name);
-    if (!owner_symbol || owner_symbol->kind != SYM_TYPE ||
-        !(owner_type = owner_symbol->type) ||
+    if (!owner_type ||
         (owner_type->kind != TYPE_STRUCT &&
          owner_type->kind != TYPE_UNION) ||
         !(owner = owner_type->cxx_class)) {
@@ -2195,6 +2358,280 @@ static Decl* sema_cxx_lookup_qualified_static_method(const char* name,
         } else {
             match = declaration;
         }
+    }
+    return match;
+}
+
+static bool sema_cxx_type_trait_type_is_dependent(Type* type,
+                                                  unsigned depth);
+
+/* Conservative "same template argument" test for the specialization
+ * counterpart check below: pointer identity, the same canonical class
+ * for class types, or the same non-class kind. */
+static bool sema_cxx_template_argument_types_match(Type* left,
+                                                   Type* right) {
+    Type* left_class;
+    Type* right_class;
+    if (left == right) return true;
+    if (!left || !right) return false;
+    left_class = left->cxx_class ? left
+        : sema_cxx_tag_class_type(left);
+    right_class = right->cxx_class ? right
+        : sema_cxx_tag_class_type(right);
+    if (left_class && right_class && left_class->cxx_class &&
+        right_class->cxx_class) {
+        return left_class->cxx_class == right_class->cxx_class;
+    }
+    if (left->kind != right->kind) return false;
+    if (left->kind == TYPE_STRUCT || left->kind == TYPE_UNION ||
+        left->kind == TYPE_FUNC) {
+        return false;
+    }
+    if (left->kind == TYPE_PTR) {
+        return sema_cxx_template_argument_types_match(left->base,
+                                                      right->base);
+    }
+    return true;
+}
+
+/* Whether two member function declarations are counterparts across a
+ * primary class-template instantiation and the explicit specialization
+ * of the same specialization: instantiating the primary for the
+ * specialized arguments registers its member declarations under the
+ * same mangled names, and the explicit specialization's own members
+ * then replace them.  Those are distinct functions, not redeclarations
+ * of one another, and a specialization may legitimately tighten the
+ * exception specification (the coroutine_handle<noop_coroutine_promise>
+ * promise() case).  Requires different owner class objects from the
+ * same template family with matching template arguments. */
+static bool sema_cxx_decls_are_specialization_counterparts(Decl* decl,
+                                                           Decl* prior) {
+    Type* decl_owner = decl ? decl->func_method_owner : NULL;
+    Type* prior_owner = prior ? prior->func_method_owner : NULL;
+    CxxClass* decl_class = decl_owner ? decl_owner->cxx_class : NULL;
+    CxxClass* prior_class = prior_owner ? prior_owner->cxx_class : NULL;
+    CxxTemplate* decl_primary;
+    CxxTemplate* prior_primary;
+    if (!decl_class || !prior_class || decl_class == prior_class) {
+        return false;
+    }
+    if (!decl_class->templ || !prior_class->templ) return false;
+    decl_primary = decl_class->templ->primary_template
+        ? decl_class->templ->primary_template : decl_class->templ;
+    prior_primary = prior_class->templ->primary_template
+        ? prior_class->templ->primary_template : prior_class->templ;
+    if (decl_primary != prior_primary) return false;
+    /* The prior was found by the member's mangled name, which already
+     * encodes the owner specialization's arguments, so identical names
+     * imply identical arguments.  An explicit specialization class may
+     * record no template arguments at all; only compare the argument
+     * lists when both sides recorded them. */
+    if (decl_class->template_arg_count > 0 &&
+        prior_class->template_arg_count > 0 &&
+        decl_class->template_arg_count !=
+            prior_class->template_arg_count) {
+        return false;
+    }
+    for (int index = 0; index < decl_class->template_arg_count &&
+         index < prior_class->template_arg_count; ++index) {
+        Type* decl_arg = decl_class->template_args
+            ? decl_class->template_args[index] : NULL;
+        Type* prior_arg = prior_class->template_args
+            ? prior_class->template_args[index] : NULL;
+        if (!sema_cxx_template_argument_types_match(decl_arg, prior_arg)) {
+            return false;
+        }
+        if (decl_class->template_value_present &&
+            prior_class->template_value_present &&
+            decl_class->template_value_present[index] !=
+                prior_class->template_value_present[index]) {
+            return false;
+        }
+        if (decl_class->template_value_present &&
+            prior_class->template_value_present &&
+            decl_class->template_value_present[index] &&
+            decl_class->template_value_args &&
+            prior_class->template_value_args &&
+            decl_class->template_value_args[index] !=
+                prior_class->template_value_args[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static Type* sema_cxx_lookup_qualified_type(const char* name) {
+    Type* found;
+    if (!name || !*name) return NULL;
+    found = rcc_parser_lookup_type(name);
+    if (!found) found = rcc_parser_cxx_find_class_type(name);
+    if (!found) found = rcc_parser_cxx_find_instance_class_type(name);
+    if (found) return found;
+    for (CxxNamespace* ns = current_cxx_namespace; ns; ns = ns->parent) {
+        const char* ns_name = cxx_namespace_qualified_name(ns);
+        char qualified[1024];
+        if (!ns_name || !*ns_name) continue;
+        if (snprintf(qualified, sizeof(qualified), "%s::%s",
+                     ns_name, name) >= (int)sizeof(qualified)) {
+            continue;
+        }
+        found = rcc_parser_lookup_type(qualified);
+        if (!found) found = rcc_parser_cxx_find_class_type(qualified);
+        if (!found) {
+            found = rcc_parser_cxx_find_instance_class_type(qualified);
+        }
+        if (found) return found;
+    }
+    /* Split the path: resolve the longest head that names a class,
+     * then walk the remainder as a nested type path. */
+    for (const char* split = strrchr(name, ':');
+         split && split > name && split[-1] == ':';
+         split = strrchr(name, ':')) {
+        /* strrchr finds the last ':' of the last "::"; step to the
+         * previous "::" each round by truncating the search. */
+        size_t head_length = (size_t)(split - 1 - name);
+        char* head = rcc_alloc(head_length + 1u);
+        Type* owner_type;
+        memcpy(head, name, head_length);
+        head[head_length] = '\0';
+        owner_type = sema_cxx_lookup_qualified_type(head);
+        rcc_free(head);
+        if (owner_type && owner_type->cxx_class) {
+            Type* nested_type = NULL;
+            bool ambiguous = false;
+            bool accessible = false;
+            if (cxx_class_resolve_nested_type_path(
+                    owner_type->cxx_class, split + 1,
+                    owner_type->cxx_class, &nested_type,
+                    &ambiguous, &accessible) &&
+                nested_type && !ambiguous && accessible) {
+                return nested_type;
+            }
+        }
+        /* Continue with the head as the new name to split. */
+        {
+            char* shortened = rcc_alloc(head_length + 1u);
+            memcpy(shortened, name, head_length);
+            shortened[head_length] = '\0';
+            name = shortened;
+        }
+    }
+    return NULL;
+}
+
+/* Class-qualified static data member lookup, the data counterpart of
+ * sema_cxx_lookup_qualified_static_method.  A use inside a member body
+ * of the owning class (or any context analyzed before the member's
+ * out-of-class definition is processed) cannot rely on the symbol
+ * table, which only gains the member when its definition is seen; the
+ * in-class declaration is already on the owner's member list. */
+static Decl* sema_cxx_lookup_qualified_static_data_member(
+    const char* name, SourceLoc use_loc) {
+    const char* separator;
+    const char* member_name;
+    char* owner_name;
+    size_t owner_length;
+    Type* owner_type;
+    CxxClass* owner;
+    Decl* match = NULL;
+    (void)use_loc;
+    if (!name) return NULL;
+    separator = strrchr(name, ':');
+    if (!separator || separator <= name || separator[-1] != ':') {
+        return NULL;
+    }
+    member_name = separator + 1;
+    if (!*member_name) return NULL;
+    owner_length = (size_t)(separator - name - 1);
+    owner_name = rcc_alloc(owner_length + 1u);
+    memcpy(owner_name, name, owner_length);
+    owner_name[owner_length] = '\0';
+    owner_type = rcc_parser_lookup_type(owner_name);
+    if (!owner_type) {
+        owner_type = rcc_parser_cxx_find_class_type(owner_name);
+    }
+    if (!owner_type) {
+        owner_type = rcc_parser_cxx_find_instance_class_type(owner_name);
+    }
+    if (!owner_type) {
+        /* The owner is usually written relative to the use site
+         * (`widget::instance` inside namespace std), while the class
+         * registry keys classes by their fully qualified name.  Retry
+         * with the current namespace chain prepended. */
+        for (CxxNamespace* ns = current_cxx_namespace; ns && !owner_type;
+             ns = ns->parent) {
+            const char* ns_name = cxx_namespace_qualified_name(ns);
+            char* qualified;
+            size_t qualified_length;
+            if (!ns_name || !*ns_name) continue;
+            qualified_length = strlen(ns_name) + 2u + owner_length;
+            qualified = rcc_alloc(qualified_length + 1u);
+            snprintf(qualified, qualified_length + 1u, "%s::%s",
+                     ns_name, owner_name);
+            owner_type = rcc_parser_lookup_type(qualified);
+            if (!owner_type) {
+                owner_type = rcc_parser_cxx_find_class_type(qualified);
+            }
+            if (!owner_type) {
+                owner_type =
+                    rcc_parser_cxx_find_instance_class_type(qualified);
+            }
+            rcc_free(qualified);
+        }
+    }
+    if (!owner_type) {
+        /* The owner may be a multi-segment path whose head is an
+         * alias (or a class) and whose tail names nested types
+         * (`st::remainder` where st is an alias for a class template
+         * specialization and remainder is its member alias).  The
+         * whole-name lookups above cannot resolve such paths; the
+         * qualified type lookup splits the path and walks nested
+         * types from the resolved head. */
+        owner_type = sema_cxx_lookup_qualified_type(owner_name);
+    }
+    if (!owner_type && current_cxx_method_owner &&
+        current_cxx_method_owner->cxx_class) {
+        /* The owner path may be rooted at a member type of the class
+         * whose body is being analyzed (`alloc_traits::is_always_equal
+         * ::value` inside basic_string, where alloc_traits is a member
+         * alias of basic_string itself).  Resolve the path through the
+         * current class's nested types. */
+        Type* nested_type = NULL;
+        bool ambiguous = false;
+        bool accessible = false;
+        if (cxx_class_resolve_nested_type_path(
+                current_cxx_method_owner->cxx_class, owner_name,
+                current_cxx_method_owner->cxx_class, &nested_type,
+                &ambiguous, &accessible) &&
+            nested_type && !ambiguous) {
+            owner_type = nested_type;
+        }
+    }
+    rcc_free(owner_name);
+    if (!owner_type ||
+        (owner_type->kind != TYPE_STRUCT &&
+         owner_type->kind != TYPE_UNION) ||
+        !(owner = owner_type->cxx_class)) {
+        return NULL;
+    }
+    for (struct CxxMember* member = owner->members; member;
+         member = member->next) {
+        Decl* declaration = member->decl;
+        const char* declared_name = declaration ? declaration->name : NULL;
+        const char* leaf = declared_name ? strrchr(declared_name, ':') : NULL;
+        leaf = leaf && leaf > declared_name && leaf[-1] == ':'
+            ? leaf + 1 : declared_name;
+        if (!member->is_static || member->method || !declaration ||
+            declaration->kind != DECL_VAR || !leaf ||
+            strcmp(leaf, member_name) != 0) {
+            continue;
+        }
+        if (!sema_cxx_member_accessible(owner, member->access)) {
+            rcc_error(use_loc, "member '%s' is not accessible",
+                      member_name);
+        }
+        if (match && match != declaration) return NULL;
+        match = declaration;
     }
     return match;
 }
@@ -2337,6 +2774,15 @@ static CxxNamespace* sema_decl_namespace(Decl* decl) {
         CxxNamespace* owner_namespace = cxx_namespace_find(
             global_namespace, decl->func_method_owner->cxx_namespace);
         if (owner_namespace) return owner_namespace;
+    }
+    if (decl->kind == DECL_FUNC && decl->func_method_owner &&
+        decl->func_method_owner->cxx_class &&
+        decl->func_method_owner->cxx_class->ns) {
+        /* Method declarations materialized from a class template
+         * (instance members, completed deferred bodies) may carry no
+         * recorded namespace of their own; the owner class's namespace
+         * is the scope its body was written in. */
+        return decl->func_method_owner->cxx_class->ns;
     }
     return cxx_namespace_for_decl_name(global_namespace, decl->name);
 }
@@ -2517,7 +2963,7 @@ static bool atomic_failure_order_allowed(int64_t success, int64_t failure) {
         case 0: return failure == 0;
         case 1: return failure == 0 || failure == 1;
         case 2: return failure == 0 || failure == 1 || failure == 2;
-        case 3: return failure == 0;
+        case 3: return failure == 0 || failure == 1 || failure == 2;
         case 4: return failure == 0 || failure == 1 || failure == 2;
         case 5: return failure == 0 || failure == 1 || failure == 2 ||
                        failure == 5;
@@ -3132,6 +3578,26 @@ static bool sema_is_integer_type(Type* type) {
     return type && (type_is_integer(type) || type->kind == TYPE_ENUM);
 }
 
+/* A condition-code output constraint, "@cc" followed by a condition
+ * suffix ("=@ccz" records the zero flag in a boolean after a cmpxchg).
+ * The suffix set mirrors the x86 condition names GCC accepts. */
+static bool sema_asm_cc_name_supported(const char* name) {
+    static const char* const conditions[] = {
+        "o", "no", "b", "c", "ae", "nc", "e", "z", "ne", "nz",
+        "be", "a", "s", "ns", "p", "pe", "np", "po", "l", "nl",
+        "ge", "le", "g", "ng", "na", "nae", "nb", "nbe", "nge",
+        "nle", "nbe"
+    };
+    if (!name || name[0] != '@' || name[1] != 'c' || name[2] != 'c') {
+        return false;
+    }
+    for (size_t index = 0u;
+         index < sizeof(conditions) / sizeof(conditions[0]); ++index) {
+        if (strcmp(name + 3, conditions[index]) == 0) return true;
+    }
+    return false;
+}
+
 /* The inline-assembly backend deliberately implements a small, explicit
  * fixed-register ABI.  Do not let GCC-style constraints which the backend
  * cannot materialize fall through as an ignored operand. */
@@ -3147,6 +3613,10 @@ static bool sema_asm_register_name_supported(const char* name,
         if (strcmp(name, "r") == 0 || strcmp(name, "X") == 0 ||
             strcmp(name, "g") == 0) return true;
         if (strcmp(name, "x") == 0) return true;
+        if (strcmp(name, "q") == 0) return true;
+        if (!output && strlen(name) == 1 &&
+            name[0] >= '0' && name[0] <= '9') return true;
+        if (output && sema_asm_cc_name_supported(name)) return true;
         rcc_error(loc, "unsupported i686 inline asm %s register constraint '%s'",
                   output ? "output" : "input", name);
         return false;
@@ -3155,6 +3625,10 @@ static bool sema_asm_register_name_supported(const char* name,
     if (strcmp(name, "r") == 0 || strcmp(name, "X") == 0 ||
         strcmp(name, "g") == 0) return true;
     if (strcmp(name, "x") == 0) return true;
+    if (strcmp(name, "q") == 0) return true;
+    if (!output && strlen(name) == 1 &&
+        name[0] >= '0' && name[0] <= '9') return true;
+    if (output && sema_asm_cc_name_supported(name)) return true;
     if (!output && (strcmp(name, "{eax}") == 0 ||
                     strcmp(name, "{rax}") == 0 ||
                     strcmp(name, "{ebx}") == 0 ||
@@ -3347,6 +3821,25 @@ static bool sema_asm_xmm_operand(const AsmOperand* operand) {
     const char* name = operand
         ? sema_asm_constraint_name(operand->constraint) : NULL;
     return name && strcmp(name, "x") == 0;
+}
+
+/* A "q" operand needs one of the byte-addressable registers (the a, b,
+ * c, d classes); it joins the generic assignment with that restricted
+ * candidate set. */
+static bool sema_asm_byte_gpr_operand(const AsmOperand* operand) {
+    const char* name = operand
+        ? sema_asm_constraint_name(operand->constraint) : NULL;
+    return name && strcmp(name, "q") == 0;
+}
+
+/* A digit input constraint ties the operand to the register of the
+ * output with that index ("0" reuses output 0's register, the expected
+ * value's home in a cmpxchg). */
+static bool sema_asm_matching_operand(const AsmOperand* operand) {
+    const char* name = operand
+        ? sema_asm_constraint_name(operand->constraint) : NULL;
+    return name && strlen(name) == 1 &&
+           name[0] >= '0' && name[0] <= '9';
 }
 
 static bool sema_asm_xmm_type(const Type* type) {
@@ -3556,7 +4049,8 @@ static bool sema_asm_assign_generic_register(Stmt* stmt,
                                              AsmOperand* operand,
                                              const int* candidates,
                                              size_t candidate_count) {
-    if (!sema_asm_generic_gpr_operand(operand)) return true;
+    if (!sema_asm_generic_gpr_operand(operand) &&
+        !sema_asm_byte_gpr_operand(operand)) return true;
     operand->assigned_gpr = -2;
     for (size_t index = 0u; index < candidate_count; ++index) {
         if (!sema_asm_earlyclobber_register_available(
@@ -3571,9 +4065,23 @@ static bool sema_asm_assign_generic_register(Stmt* stmt,
     return false;
 }
 
+static bool sema_asm_assign_one_register(Stmt* stmt, AsmOperand* operand,
+                                         const int* candidates,
+                                         size_t candidate_count,
+                                         const int* byte_candidates,
+                                         size_t byte_candidate_count) {
+    if (sema_asm_byte_gpr_operand(operand)) {
+        return sema_asm_assign_generic_register(
+            stmt, operand, byte_candidates, byte_candidate_count);
+    }
+    return sema_asm_assign_generic_register(stmt, operand, candidates,
+                                            candidate_count);
+}
+
 static void sema_asm_assign_registers(Stmt* stmt) {
     static const int x86_candidates[] = {2, 3, 0, 1, 4, 5};
     static const int x64_candidates[] = {6, 2, 0, 1, 3, 4, 5, 8, 9};
+    static const int byte_candidates[] = {2, 3, 0, 1};
     const int* candidates = g_opts.target_arch == ARCH_X64
         ? x64_candidates : x86_candidates;
     size_t candidate_count = g_opts.target_arch == ARCH_X64
@@ -3591,13 +4099,15 @@ static void sema_asm_assign_registers(Stmt* stmt) {
     (void)sema_asm_assign_xmm_registers(stmt);
     for (AsmOperand* output = stmt->asm_outputs; output;
          output = output->next) {
-        if (sema_asm_generic_gpr_operand(output)) {
+        if (sema_asm_generic_gpr_operand(output) ||
+            sema_asm_byte_gpr_operand(output)) {
             output->assigned_gpr = -1;
         }
     }
     for (AsmOperand* input = stmt->asm_inputs; input;
          input = input->next) {
-        if (sema_asm_generic_gpr_operand(input)) {
+        if (sema_asm_generic_gpr_operand(input) ||
+            sema_asm_byte_gpr_operand(input)) {
             input->assigned_gpr = -1;
         }
         if (sema_asm_memory_operand(input)) input->assigned_gpr = -1;
@@ -3610,21 +4120,68 @@ static void sema_asm_assign_registers(Stmt* stmt) {
     for (AsmOperand* output = stmt->asm_outputs; output;
          output = output->next) {
         if (!sema_asm_earlyclobber_generic_output(output)) continue;
-        if (!sema_asm_assign_generic_register(stmt, output, candidates,
-                                               candidate_count)) return;
+        if (!sema_asm_assign_one_register(
+                stmt, output, candidates, candidate_count,
+                byte_candidates,
+                sizeof(byte_candidates) / sizeof(byte_candidates[0]))) {
+            return;
+        }
     }
     /* Assign other generic outputs before inputs so every input can receive
      * its own register without relying on accidental output/input overlap. */
     for (AsmOperand* output = stmt->asm_outputs; output;
          output = output->next) {
         if (sema_asm_earlyclobber_generic_output(output)) continue;
-        if (!sema_asm_assign_generic_register(stmt, output, candidates,
-                                               candidate_count)) return;
+        if (!sema_asm_assign_one_register(
+                stmt, output, candidates, candidate_count,
+                byte_candidates,
+                sizeof(byte_candidates) / sizeof(byte_candidates[0]))) {
+            return;
+        }
     }
     for (AsmOperand* input = stmt->asm_inputs; input;
          input = input->next) {
-        if (!sema_asm_assign_generic_register(stmt, input, candidates,
-                                               candidate_count)) return;
+        if (!sema_asm_assign_one_register(
+                stmt, input, candidates, candidate_count,
+                byte_candidates,
+                sizeof(byte_candidates) / sizeof(byte_candidates[0]))) {
+            return;
+        }
+    }
+    /* Matching inputs take the register of the output they name; that
+     * sharing is the constraint's whole point, so they are resolved
+     * last and exempt from the availability competition. */
+    for (AsmOperand* input = stmt->asm_inputs; input;
+         input = input->next) {
+        const char* name;
+        int index;
+        int resolved;
+        AsmOperand* output;
+        if (!sema_asm_matching_operand(input)) continue;
+        name = sema_asm_constraint_name(input->constraint);
+        index = name[0] - '0';
+        output = stmt->asm_outputs;
+        while (output && index > 0) {
+            output = output->next;
+            --index;
+        }
+        if (!output || sema_asm_memory_operand(output) ||
+            (sema_asm_constraint_name(output->constraint) &&
+             sema_asm_cc_name_supported(
+                 sema_asm_constraint_name(output->constraint)))) {
+            rcc_error(stmt->loc,
+                      "inline asm matching constraint '%s' does not name "
+                      "a register output", input->constraint);
+            return;
+        }
+        resolved = sema_asm_operand_fixed_register_id(output);
+        if (resolved < 0) {
+            rcc_error(stmt->loc,
+                      "inline asm matching constraint '%s' could not "
+                      "resolve its output register", input->constraint);
+            return;
+        }
+        input->assigned_gpr = resolved;
     }
     (void)sema_asm_assign_memory_address_registers(stmt);
 }
@@ -3646,6 +4203,7 @@ static void sema_asm_validate_conflicts(Stmt* stmt) {
         for (input = stmt->asm_inputs; input; input = input->next) {
             int input_id = sema_asm_operand_fixed_register_id(input);
             if (output_id < 0 || output_id != input_id) continue;
+            if (sema_asm_matching_operand(input)) continue;
             if (output->constraint[1] == '&') {
                 rcc_error(stmt->loc,
                           "inline asm early-clobber output conflicts with an input fixed register");
@@ -3657,7 +4215,9 @@ static void sema_asm_validate_conflicts(Stmt* stmt) {
     }
     for (input = stmt->asm_inputs; input; input = input->next) {
         int input_id = sema_asm_operand_fixed_register_id(input);
+        if (sema_asm_matching_operand(input)) continue;
         for (AsmOperand* later = input->next; later; later = later->next) {
+            if (sema_asm_matching_operand(later)) continue;
             if (input_id >= 0 && input_id ==
                 sema_asm_operand_fixed_register_id(later)) {
                 rcc_error(stmt->loc,
@@ -4910,6 +5470,21 @@ static bool sema_cxx_apply_derived_to_base_value_cast(
     return true;
 }
 
+static int sema_cxx_function_type_conversion_rank(Type* source,
+                                                  Type* target);
+
+/* Function-type compatibility for a conversion (not for identity):
+ * C++17 and later also allow a noexcept function type to convert to the
+ * otherwise-identical potentially-throwing type. */
+static bool sema_cxx_function_conversion_compatible(Type* source,
+                                                    Type* target) {
+    if (!source || !target) return false;
+    if (type_is_compatible(source, target)) return true;
+    return rcc_parser_is_cxx_mode() && source->kind == TYPE_FUNC &&
+        target->kind == TYPE_FUNC &&
+        sema_cxx_function_type_conversion_rank(source, target) >= 0;
+}
+
 static Type* implicit_cast_with_explicit_conversion(
     Expr* e, Type* target, bool allow_explicit_conversion) {
     if (!e->type || !target) return NULL;
@@ -5149,6 +5724,50 @@ reference_binding_source:
                 goto reference_binding_source;
             }
         }
+        if (rcc_parser_is_cxx_mode() &&
+            (referred->kind == TYPE_STRUCT ||
+             referred->kind == TYPE_UNION) &&
+            referred->cxx_class && referred->cxx_class->constructors &&
+            (source_object->kind == TYPE_STRUCT ||
+             source_object->kind == TYPE_UNION) &&
+            (target->is_rvalue_reference ||
+             sema_cxx_reference_target_is_const_qualified(referred))) {
+            /* A const lvalue reference or an rvalue reference may bind a
+             * temporary produced by a converting constructor of the
+             * referred class.  This is the ordinary chrono::duration
+             * shape: duration<Rep, Period> converts from another duration
+             * specialization only through a constructor (template), so
+             * without this case every cross-specialization argument or
+             * return through a reference parameter is rejected.  Build
+             * the same preselected construction node the by-value
+             * converting-constructor path builds. */
+            Expr* source_expression =
+                ast_arena_alloc(sizeof(*source_expression));
+            ExprList* constructor_arguments;
+            CxxConstructorInfo* constructor;
+            bool ambiguous = false;
+            *source_expression = *e;
+            constructor_arguments = exprlist_new(source_expression);
+            constructor = sema_cxx_select_type_trait_constructor_ex(
+                referred, constructor_arguments, 1, false, false, true,
+                true, &ambiguous);
+            if (!ambiguous && constructor && constructor->parameters &&
+                implicit_cast_with_explicit_conversion(
+                    source_expression, constructor->parameters->type,
+                    false) &&
+                (constructor->parameter_count == 1 ||
+                 sema_append_cxx_constructor_default_arguments(
+                     &constructor_arguments, constructor, 1))) {
+                Expr* converted = expr_initializer_list(
+                    constructor_arguments, e->loc);
+                converted->compound_type = referred;
+                converted->compound_copy_init = true;
+                converted->compound_constructor = constructor;
+                converted->type = referred;
+                *e = *converted;
+                goto reference_binding_validated;
+            }
+        }
         return NULL;
 reference_binding_validated:
         if (referred->kind != TYPE_FUNC &&
@@ -5315,7 +5934,11 @@ reference_binding_validated:
      * call to a function taking `To` by value, not a direct `To{...}`
      * expression.  Use the signature-only constructor selector here so a
      * declaration-only constructor is sufficient in unevaluated contexts;
-     * the compound node still retains the constructor for normal lowering. */
+     * the compound node still retains the constructor for normal lowering.
+     * Member templates are included: a class such as chrono::duration
+     * converts from other specializations only through a converting
+     * constructor template, so excluding them would reject every
+     * cross-specialization implicit conversion. */
     if (rcc_parser_is_cxx_mode() &&
         (target->kind == TYPE_STRUCT || target->kind == TYPE_UNION) &&
         target->cxx_class && target->cxx_class->constructors) {
@@ -5326,7 +5949,7 @@ reference_binding_validated:
         *source_expression = *e;
         constructor_arguments = exprlist_new(source_expression);
         constructor = sema_cxx_select_type_trait_constructor_ex(
-            target, constructor_arguments, 1, false, false, false, true,
+            target, constructor_arguments, 1, false, false, true, true,
             &ambiguous);
         if (!ambiguous && constructor && constructor->parameters &&
             implicit_cast_with_explicit_conversion(
@@ -5454,7 +6077,7 @@ reference_binding_validated:
         }
     }
     if (type_is_function(e->type) && type_is_pointer(target) &&
-        type_is_compatible(e->type, target->base)) {
+        sema_cxx_function_conversion_compatible(e->type, target->base)) {
         return target;
     }
 
@@ -5483,7 +6106,8 @@ reference_binding_validated:
                 e->type->base, target->base)) {
             return NULL;
         }
-        if (type_is_compatible(e->type->base, target->base)) {
+        if (sema_cxx_function_conversion_compatible(e->type->base,
+                                                    target->base)) {
             return target;
         }
         {
@@ -7025,6 +7649,10 @@ static bool sema_eval_constexpr_function(Decl* declaration, ExprList* args,
     int64_t argument_value;
     bool result;
 
+    if (declaration && declaration->func_template_body_deferred &&
+        !rcc_cxx_complete_function_template_body(declaration)) {
+        return false;
+    }
     if (!declaration || !value || !declaration->func_is_constexpr ||
         declaration->func_this_param || !declaration->type ||
         declaration->type->variadic || !declaration->func_body ||
@@ -11655,6 +12283,10 @@ static bool sema_eval_constexpr_aggregate_function(
     int count = 0;
 
     memset(bindings, 0, sizeof(bindings));
+    if (declaration && declaration->func_template_body_deferred &&
+        !rcc_cxx_complete_function_template_body(declaration)) {
+        return false;
+    }
     if (!declaration || !declaration->func_is_constexpr ||
         declaration->func_this_param || !declaration->type ||
         declaration->type->kind != TYPE_FUNC || declaration->type->variadic ||
@@ -12725,6 +13357,14 @@ static bool sema_eval_constexpr_scalar_function(
 
     memset(bindings, 0, sizeof(bindings));
 
+    /* A deferred class-template member body is materialized on first
+     * use; some declaration records for it carry no body at all until
+     * then.  Complete it before the body checks below so constant
+     * evaluation sees the substituted body. */
+    if (declaration && declaration->func_template_body_deferred &&
+        !rcc_cxx_complete_function_template_body(declaration)) {
+        return false;
+    }
     if (!declaration || !value || !declaration->func_is_constexpr ||
         ((declaration->func_this_param != NULL) !=
          (receiver_expression != NULL)) || !declaration->type ||
@@ -13051,6 +13691,44 @@ static bool sema_constexpr_apply_pointer_adjustment(
     value->type = expression->type;
     value->pointer_offset = adjusted_offset;
     return true;
+}
+
+/* Resolve an unqualified call to a static member of the class whose
+ * constexpr body is being evaluated.  A deferred class-template member
+ * body is cloned without semantic analysis, so a call to a sibling
+ * member keeps no resolved declaration; the ordinary analysis that
+ * would set it runs only after the translation unit.  Static members
+ * need no receiver, so a unique name/arity match is enough here. */
+static Decl* sema_constexpr_context_static_member(const char* name,
+                                                  ExprList* arguments) {
+    Decl* context = constexpr_function_context;
+    Type* owner;
+    Decl* match = NULL;
+    int argument_count = 0;
+    if (!context || !name || !context->func_method_owner) return NULL;
+    owner = context->func_method_owner;
+    if (!owner || owner->kind != TYPE_STRUCT) return NULL;
+    for (ExprList* argument = arguments; argument; argument = argument->next) {
+        ++argument_count;
+    }
+    for (TypeMethod* method = owner->methods; method; method = method->next) {
+        Decl* function = method->function_decl;
+        int parameter_count = 0;
+        if (method->kind != TYPE_METHOD_FUNCTION || !function ||
+            !method->name || strcmp(method->name, name) != 0 ||
+            !function->func_is_constexpr || function->func_this_param ||
+            !function->type || function->type->kind != TYPE_FUNC) {
+            continue;
+        }
+        for (TypeParam* parameter = function->type->params; parameter;
+             parameter = parameter->next) {
+            ++parameter_count;
+        }
+        if (parameter_count != argument_count) continue;
+        if (match) return NULL;
+        match = function;
+    }
+    return match;
 }
 
 static bool sema_eval_constexpr_scalar_expr_unadjusted(
@@ -14079,6 +14757,15 @@ static bool sema_eval_constexpr_scalar_expr_unadjusted(
                     expression->call_func->ident_decl &&
                     expression->call_func->ident_decl->kind == DECL_FUNC) {
                     function = expression->call_func->ident_decl;
+                } else if (expression->call_func &&
+                           expression->call_func->kind == EXPR_IDENT &&
+                           expression->call_func->ident_name &&
+                           !strstr(expression->call_func->ident_name,
+                                   "::")) {
+                    function = sema_constexpr_context_static_member(
+                        expression->call_func->ident_name,
+                        expression->call_args);
+                    if (!function) return false;
                 } else {
                     Expr* function_pointer_expression =
                         expression->call_func;
@@ -14372,6 +15059,90 @@ static TypeMethod* sema_find_function_method(Type* aggregate,
             return method;
         }
     }
+    {
+        /* The aggregate's own method list can be an empty snapshot even
+         * when the class itself is fully known: a friend function defined
+         * inside a class can carry parameter types resolved through the
+         * plain tag registry (no C++ class link at all), and a class
+         * template's pattern type never publishes TypeMethods
+         * (publication is per-instantiation).  In both cases answer from
+         * the canonical class: its type's method list when that differs
+         * from the aggregate, and otherwise a minimal record synthesized
+         * from the pattern's member list.  Callers use the synthesized
+         * record only as evidence that a member operator exists; the
+         * rewritten member call is resolved against the operand's own
+         * type afterwards. */
+        CxxClass* cls = aggregate->cxx_class;
+        Type* class_type = cls ? cls->type : NULL;
+        if (!class_type && aggregate->tag) {
+            class_type = rcc_parser_cxx_find_class_type(aggregate->tag);
+            if (!class_type) {
+                class_type =
+                    rcc_parser_cxx_find_template_class_type(aggregate->tag);
+            }
+            if (!class_type) {
+                for (CxxNamespace* ns = current_cxx_namespace;
+                     ns && !class_type; ns = ns->parent) {
+                    const char* ns_name = cxx_namespace_qualified_name(ns);
+                    char qualified[512];
+                    if (!ns_name || !*ns_name) continue;
+                    if (snprintf(qualified, sizeof(qualified), "%s::%s",
+                                 ns_name, aggregate->tag) >=
+                        (int)sizeof(qualified)) {
+                        continue;
+                    }
+                    class_type = rcc_parser_cxx_find_class_type(qualified);
+                    if (!class_type) {
+                        class_type =
+                            rcc_parser_cxx_find_template_class_type(qualified);
+                    }
+                }
+            }
+            if (class_type) cls = class_type->cxx_class;
+        }
+        if (class_type && class_type != aggregate) {
+            for (method = class_type->methods; method; method = method->next) {
+                if (method->kind == TYPE_METHOD_FUNCTION && method->name &&
+                    method->function_decl &&
+                    strcmp(method->name, name) == 0) {
+                    return method;
+                }
+            }
+        }
+        if (cls) {
+            for (struct CxxMember* member = cls->members;
+                 member; member = member->next) {
+                Decl* declaration = member->decl;
+                const char* declared = declaration ? declaration->name
+                                                   : NULL;
+                const char* leaf = declared ? strrchr(declared, ':')
+                                            : NULL;
+                leaf = leaf && leaf > declared && leaf[-1] == ':'
+                    ? leaf + 1 : declared;
+                if (!member->method || !declaration ||
+                    declaration->kind != DECL_FUNC || !leaf ||
+                    strcmp(leaf, name) != 0) {
+                    continue;
+                }
+                /* A member template cannot be answered with its pattern
+                 * declaration: the call must go through the member
+                 * template materializer, which instantiates it for the
+                 * actual arguments.  Decline so that path runs. */
+                if (member->method->member_template) continue;
+                method = ast_arena_alloc(sizeof(*method));
+                memset(method, 0, sizeof(*method));
+                method->name = name;
+                method->kind = TYPE_METHOD_FUNCTION;
+                method->function_decl = declaration;
+                method->source_decl = declaration;
+                method->this_owner = class_type ? class_type : aggregate;
+                method->return_type = declaration->type &&
+                        declaration->type->kind == TYPE_FUNC
+                    ? declaration->type->ret_type : NULL;
+                return method;
+            }
+        }
+    }
     return NULL;
 }
 
@@ -14398,6 +15169,16 @@ static Symbol* sema_cxx_operator_function(const char* name,
         int parameter_count = 0;
         if (candidate->func_cxx_constraint_unsatisfied ||
             !candidate->type || candidate->type->kind != TYPE_FUNC) {
+            continue;
+        }
+        /* A member operator is not a non-member candidate: its type
+         * carries the implicit object parameter, so it passes an arity
+         * check against the two operands and can win over the real
+         * non-member operator (an `error_condition` comparison inside
+         * an `error_category` member body resolving to
+         * `error_category::operator==`).  Member candidates are found
+         * through the member rewrite path instead. */
+        if (candidate->func_this_param || candidate->func_method_owner) {
             continue;
         }
         for (TypeParam* parameter = candidate->type->params; parameter;
@@ -14478,13 +15259,19 @@ static Expr* sema_cxx_selected_operator_function(const char* name,
                                                  Decl* declaration,
                                                  SourceLoc loc) {
     Expr* function = expr_ident(name, loc);
-    if (!declaration || declaration->kind != DECL_FUNC ||
-        !declaration->func_is_template_instance) {
+    if (!declaration || declaration->kind != DECL_FUNC) {
         return function;
     }
+    /* The candidate was already selected by the operator rewrite.
+     * Bind the callee to it: a bare identifier would be re-resolved by
+     * ordinary call analysis, and inside a member body of an unrelated
+     * class a same-named member operator hides the selected
+     * non-member one and steals the call (a spurious `this` argument
+     * is prepended).  Template instances additionally need the
+     * declaration registered for code generation. */
     function->ident_decl = declaration;
     function->type = declaration->type;
-    if (current_ast) {
+    if (current_ast && declaration->func_is_template_instance) {
         bool already_registered = false;
         for (DeclList* item = current_ast->decls; item; item = item->next) {
             if (item->decl == declaration ||
@@ -14539,6 +15326,12 @@ static Expr* sema_contextual_bool_after_analysis(Expr* expression,
     Expr* call;
     if (!expression) return expression;
     value_type = generic_selection_type(type);
+    if (value_type && value_type->cxx_dependent) {
+        /* A dependent condition (a call on a dependent-typed object,
+         * say) can only be checked for contextual convertibility to
+         * bool at instantiation. */
+        return expression;
+    }
     if (sema_is_scoped_enum(value_type)) {
         rcc_error(expression->loc,
                   "scoped enum is not implicitly convertible to bool");
@@ -15016,7 +15809,12 @@ static int cxx_conversion_rank_detail_at_context(
                 int standard_rank = cxx_conversion_rank_detail_at_context(
                     argument, target_base, NULL, access_context,
                     function_friend_access);
-                if (standard_rank >= 0 && standard_rank < 3 &&
+                /* The temporary may also be produced by a user-defined
+                 * conversion (rank 3): binding `const duration<Rep2>&`
+                 * to a duration value created by the target's
+                 * converting constructor from another duration is the
+                 * ordinary chrono conversion shape. */
+                if (standard_rank >= 0 &&
                     !(target->is_rvalue_reference && is_lvalue(argument) &&
                       standard_rank == 0)) {
                     return standard_rank;
@@ -15120,7 +15918,7 @@ static int cxx_conversion_rank_detail_at_context(
             guard.previous = active_cxx_conversion_guards;
             active_cxx_conversion_guards = &guard;
             constructor = sema_cxx_select_type_trait_constructor_ex(
-                target, constructor_arguments, 1, false, false, false, true,
+                target, constructor_arguments, 1, false, false, true, true,
                 &ambiguous);
             active_cxx_conversion_guards = guard.previous;
             if (constructor && !ambiguous) return 3;
@@ -16290,6 +17088,16 @@ static bool cxx_const_cast_similar(const Type* source, const Type* target,
     if (source->is_reference) source = source->base;
     if (target->is_reference) target = target->base;
     if (!source || !target) return false;
+    /* The same class reached through two Type objects is the same object
+     * type even when one object is a stale incomplete snapshot taken
+     * while the class was still being defined (a cast target written
+     * inside the class's own member bodies, for example); its recorded
+     * size/completeness must not defeat the cv-only comparison. */
+    if ((source->kind == TYPE_STRUCT || source->kind == TYPE_UNION) &&
+        source->kind == target->kind && source->cxx_class &&
+        source->cxx_class == target->cxx_class) {
+        return true;
+    }
     if (source->kind != target->kind || source->is_unsigned != target->is_unsigned ||
         source->size != target->size) return false;
     if (source->kind == TYPE_PTR || source->kind == TYPE_ARRAY) {
@@ -19504,8 +20312,25 @@ static bool sema_append_cxx_constructor_default_arguments(
         /* Class member declarations are not top-level AST declarations, so
          * their default expressions may not have gone through the ordinary
          * function-declaration semantic pass. Analyze them before reusing
-         * the expression in a constructor call. */
-        if (!default_argument->type) sema_expr(default_argument);
+         * the expression in a constructor call.  The default is written
+         * in the scope of the constructor's class, so analyze it with
+         * that class as the lookup context, not the caller's. */
+        if (!default_argument->type) {
+            Type* previous_owner = current_cxx_method_owner;
+            CxxNamespace* previous_namespace = current_cxx_namespace;
+            Decl* previous_this_param = current_cxx_this_param;
+            Decl* ctor_decl = constructor->method
+                ? constructor->method->decl : NULL;
+            if (ctor_decl && ctor_decl->func_method_owner) {
+                current_cxx_method_owner = ctor_decl->func_method_owner;
+                current_cxx_namespace = sema_decl_namespace(ctor_decl);
+                current_cxx_this_param = NULL;
+            }
+            sema_expr(default_argument);
+            current_cxx_method_owner = previous_owner;
+            current_cxx_namespace = previous_namespace;
+            current_cxx_this_param = previous_this_param;
+        }
         if (!default_argument->type ||
             cxx_conversion_rank(default_argument, parameter->type) < 0) {
             rcc_error(default_argument->loc,
@@ -19738,7 +20563,7 @@ static CxxConstructorInfo* sema_select_cxx_new_constructor_ex(
         }
         if (selected && selected->method &&
             selected->method->member_template) {
-            if (selected->access != ACCESS_PUBLIC) {
+            if (!sema_cxx_member_accessible(cls, selected->access)) {
                 rcc_error(loc, "selected C++ constructor is not accessible");
                 return NULL;
             }
@@ -19813,7 +20638,8 @@ static CxxConstructorInfo* sema_select_cxx_new_constructor_ex(
             !sema_cxx_is_initializer_list_constructor(candidate)) {
             continue;
         }
-        if (!candidate->method || candidate->access != ACCESS_PUBLIC ||
+        if (!candidate->method ||
+            !sema_cxx_member_accessible(cls, candidate->access) ||
             (!allow_explicit && candidate->method->is_explicit) ||
             candidate->is_deleted ||
             candidate->parameter_count < argument_count ||
@@ -24114,6 +24940,25 @@ static void sema_resolve_cxx_constructor_initializers(
     resolution_frame.previous = sema_constructor_resolution_stack;
     sema_constructor_resolution_stack = &resolution_frame;
     cls = constructor->method->owner;
+    /* Mem-initializer expressions are written in the constructor's class
+     * scope: unqualified member names (including static member functions
+     * such as a sentinel accessor) must resolve against the class even
+     * though this resolution runs at each constructor use site, in
+     * whatever context the caller happens to be.  The default member
+     * initializer branch below already installs the owner for its own
+     * value; do the same for the whole initializer list. */
+    Type* previous_method_owner = current_cxx_method_owner;
+    Decl* previous_this_param = current_cxx_this_param;
+    const char* previous_namespace = current_cxx_namespace;
+    current_cxx_method_owner = cls->type;
+    if (constructor->method->decl) {
+        if (constructor->method->decl->func_this_param) {
+            current_cxx_this_param =
+                constructor->method->decl->func_this_param;
+        }
+        current_cxx_namespace =
+            sema_decl_namespace(constructor->method->decl);
+    }
     for (CxxConstructorInitializer* initializer = constructor->initializers;
          initializer; initializer = initializer->next) {
         if (initializer->is_delegating_constructor) {
@@ -24283,15 +25128,41 @@ static void sema_resolve_cxx_constructor_initializers(
             initializer->arguments->expr->type &&
             type_is_compatible(member_type,
                                initializer->arguments->expr->type);
+        /* A non-aggregate member copy-initialized from a single argument
+         * of its own class type uses the implicit copy constructor when
+         * that operation is memberwise-lowerable; no constructor record
+         * exists for it, and the copy is lowered directly. */
+        bool implicit_memberwise_copy = false;
+        if (member_type->cxx_class && !trivial_aggregate_copy &&
+            (sema_cxx_trivially_copyable(member_type, 0) ||
+             sema_cxx_implicit_copy_constructor_lowerable(member_type, 0)) &&
+            initializer->arguments && !initializer->arguments->next &&
+            initializer->arguments->expr &&
+            initializer->arguments->expr->type) {
+            Type* source_type = initializer->arguments->expr->type;
+            if (source_type->kind == TYPE_PTR && source_type->is_reference) {
+                source_type = source_type->base;
+            }
+            implicit_memberwise_copy = source_type &&
+                type_is_compatible(member_type, source_type);
+        }
         bool aggregate_value_init = initializer->value &&
             initializer->value->kind == EXPR_COMPOUND &&
-            initializer->value->type &&
             (member_type->kind == TYPE_STRUCT ||
              member_type->kind == TYPE_UNION) &&
             ast_cxx_is_aggregate(member_type) &&
-            type_is_compatible(member_type, initializer->value->type);
+            (!initializer->value->type ||
+             type_is_compatible(member_type, initializer->value->type));
+        if (aggregate_value_init && !initializer->value->compound_type) {
+            /* A bare braced argument (`mtx_({ 0, 0, 0, 0 })`, from
+             * PTHREAD_MUTEX_INITIALIZER) carries no target type of its
+             * own: bind it to the member type and resolve its elements
+             * as an aggregate initializer. */
+            initializer->value->compound_type = member_type;
+            sema_initializer(member_type, initializer->value);
+        }
         if (member_type->cxx_class && !trivial_aggregate_copy &&
-            !aggregate_value_init) {
+            !implicit_memberwise_copy && !aggregate_value_init) {
             initializer->constructor = sema_select_cxx_new_constructor(
                 member_type, &initializer->arguments, initializer->value
                     ? initializer->value->loc : loc);
@@ -24301,6 +25172,9 @@ static void sema_resolve_cxx_constructor_initializers(
             }
         }
     }
+    current_cxx_method_owner = previous_method_owner;
+    current_cxx_this_param = previous_this_param;
+    current_cxx_namespace = previous_namespace;
     sema_constructor_resolution_stack = resolution_frame.previous;
 }
 
@@ -24420,6 +25294,20 @@ static bool cxx_same_function_parameters(Type* left, Type* right) {
 }
 
 static void sema_analyze_cxx_default_arguments(Decl* function) {
+    /* A member's default arguments are written in the scope of its
+     * class: unqualified names in them denote the class's own static
+     * members and member types.  This analysis runs before the
+     * function-body context is established (and, for completed
+     * template bodies, under an unrelated caller context), so install
+     * the declaring class as the lookup context for the defaults. */
+    Type* previous_owner = current_cxx_method_owner;
+    CxxNamespace* previous_namespace = current_cxx_namespace;
+    Decl* previous_this_param = current_cxx_this_param;
+    if (function && function->func_method_owner) {
+        current_cxx_method_owner = function->func_method_owner;
+        current_cxx_namespace = sema_decl_namespace(function);
+        current_cxx_this_param = NULL;
+    }
     for (DeclList* item = function ? function->func_params : NULL;
          item; item = item->next) {
         Decl* parameter = item->decl;
@@ -24448,6 +25336,9 @@ static void sema_analyze_cxx_default_arguments(Decl* function) {
                       parameter->param_index + 1);
         }
     }
+    current_cxx_method_owner = previous_owner;
+    current_cxx_namespace = previous_namespace;
+    current_cxx_this_param = previous_this_param;
 }
 
 static void sema_merge_cxx_default_arguments(Decl* prior, Decl* current) {
@@ -25331,6 +26222,15 @@ static Decl* sema_select_cxx_overload_candidates(
                 } else if (candidate_is_template && !best_is_template) {
                     /* Prefer the non-template when conversion sequences
                      * are indistinguishable. */
+                } else if (candidate->link_name && best->link_name &&
+                           strcmp(candidate->link_name,
+                                  best->link_name) == 0) {
+                    /* The same function reached through two declaration
+                     * objects (a declaration, its definition, and a
+                     * friend declaration that were not merged into one)
+                     * is one candidate, not an ambiguity: two distinct
+                     * functions never share a mangled name in one
+                     * overload set. */
                 } else {
                     ambiguous = true;
                 }
@@ -25979,6 +26879,17 @@ static bool sema_cxx_method_is_ignored_defaulted_deleted_move_assignment(
 static TypeMethod* sema_cxx_member_overload_list(Type* type) {
     Type* canonical_type = type && type->cxx_class
         ? type->cxx_class->type : NULL;
+    /* A non-template class has exactly one definition, so the canonical
+     * class type's method list is authoritative.  Type objects created
+     * while the class was still being defined (for example the type of a
+     * member function's own parameter) can carry an empty method list
+     * that would otherwise shadow it, which made calls such as
+     * `rhs.name()` inside the class's own member bodies unresolvable. */
+    if (type && type->cxx_class && !type->cxx_class->templ &&
+        canonical_type && canonical_type != type &&
+        canonical_type->methods) {
+        return canonical_type->methods;
+    }
     if (type && type->methods) return type->methods;
     if (type && type->cxx_class && type->cxx_class->templ &&
         canonical_type && canonical_type != type &&
@@ -26292,6 +27203,10 @@ static TypeMethod* sema_select_cxx_member_method(
                         .method->function_decl;
                     Decl* candidate_decl = viable_candidates[index]
                         .method->function_decl;
+                    /* Constraint ordering decides first: two distinct
+                     * constrained overloads share one mangled name in
+                     * this model (constraints are not mangled), so the
+                     * same-name dedup below must not pre-empt it. */
                     bool constraints_comparable = false;
                     int constraint_relation =
                         rcc_parser_cxx_member_constraint_relation(
@@ -26305,6 +27220,19 @@ static TypeMethod* sema_select_cxx_member_method(
                     if (constraints_comparable &&
                         constraint_relation < 0) {
                         continue;
+                    }
+                    /* The same member function can be materialized
+                     * twice (through distinct member-template clones
+                     * of one class instance) and land in the overload
+                     * set as two declarations with one mangled name.
+                     * That is one function, not an ambiguity: keep
+                     * the first copy. */
+                    if (other < index && other_decl->link_name &&
+                        candidate_decl->link_name &&
+                        strcmp(other_decl->link_name,
+                               candidate_decl->link_name) == 0) {
+                        dominated = true;
+                        break;
                     }
                     if (!other_decl->func_is_template_instance &&
                         candidate_decl->func_is_template_instance) {
@@ -26396,6 +27324,19 @@ static bool sema_rewrite_cxx_spaceship_comparison(
                                             &comparison_kind)) {
         return false;
     }
+    /* A comparison with a dependent operand defers: operator lookup
+     * over dependent placeholder types matches unrelated candidates
+     * (any class-shaped placeholder is accepted for any class
+     * parameter), and a spurious spaceship candidate then trips the
+     * bounded-profile integer-return requirement.  The generic
+     * comparison case yields bool for dependent operands.  Only the
+     * operand types are inspected here: walking the expression tree
+     * is unsafe for not-yet-analyzed subtrees. */
+    right_type = sema_expr(expression->binary_rhs);
+    if (sema_cxx_type_trait_type_is_dependent(left_type, 0u) ||
+        sema_cxx_type_trait_type_is_dependent(right_type, 0u)) {
+        return false;
+    }
     /* Relational rewriting performs operator<=> lookup after direct
      * operators have been considered.  As in ordinary operator lookup,
      * references must be unwrapped for class discovery without changing the
@@ -26412,7 +27353,6 @@ static bool sema_rewrite_cxx_spaceship_comparison(
             return false;
         }
     }
-    right_type = sema_expr(expression->binary_rhs);
     right_aggregate = generic_selection_type(
         sema_cxx_object_type(right_type));
     if (!method &&
@@ -26486,6 +27426,14 @@ static bool sema_cxx_operator_has_exact_nonmember_candidate(
     for (Decl* candidate = functions->decl; candidate;
          candidate = candidate->func_overload_next) {
         if (candidate->func_cxx_constraint_unsatisfied) continue;
+        /* A member operator is never a non-member candidate: its first
+         * parameter is the implicit object parameter, so treating the
+         * declaration as a free function misaligns every argument.  Member
+         * candidates are collected from the left operand's class by the
+         * dedicated member path. */
+        if (candidate->func_this_param || candidate->func_method_owner) {
+            continue;
+        }
         TypeParam* parameter = candidate->type &&
                 candidate->type->kind == TYPE_FUNC
             ? candidate->type->params : NULL;
@@ -26517,6 +27465,9 @@ static bool sema_cxx_operator_has_viable_nonmember_candidate(
     for (Decl* candidate = functions->decl; candidate;
          candidate = candidate->func_overload_next) {
         if (candidate->func_cxx_constraint_unsatisfied) continue;
+        if (candidate->func_this_param || candidate->func_method_owner) {
+            continue;
+        }
         TypeParam* parameter = candidate->type &&
                 candidate->type->kind == TYPE_FUNC
             ? candidate->type->params : NULL;
@@ -26562,7 +27513,8 @@ static Decl* sema_cxx_operator_best_nonmember_candidate(
 
         if (candidate->kind != DECL_FUNC || !candidate->type ||
             candidate->type->kind != TYPE_FUNC ||
-            candidate->func_cxx_constraint_unsatisfied) {
+            candidate->func_cxx_constraint_unsatisfied ||
+            candidate->func_this_param || candidate->func_method_owner) {
             continue;
         }
         parameter = candidate->type->params;
@@ -27420,9 +28372,20 @@ static bool sema_cxx_member_operator_has_viable_candidate(
     Expr* probe_call;
     ExprList* probe_arguments;
 
-    if (!aggregate || !aggregate->cxx_class || !expression || !name ||
+    if (!aggregate || !expression || !name ||
         !expression->binary_rhs) {
         return false;
+    }
+    if (!aggregate->cxx_class) {
+        /* A bare tag type for a class template pattern carries no
+         * class record of its own; judge viability against the
+         * canonical class the tag resolves to. */
+        Type* canonical = sema_cxx_tag_class_type(aggregate);
+        if (canonical && canonical->cxx_class) {
+            aggregate = canonical;
+        } else {
+            return false;
+        }
     }
     for (struct CxxMember* item = aggregate->cxx_class->members;
          item; item = item->next) {
@@ -27431,6 +28394,38 @@ static bool sema_cxx_member_operator_has_viable_candidate(
             strcmp(method->source_name, name) == 0) {
             /* Preserve the existing template-materialization path. */
             return true;
+        }
+        if (method && !method->member_template && item->decl &&
+            item->decl->kind == DECL_FUNC && item->decl->type &&
+            item->decl->type->kind == TYPE_FUNC) {
+            /* Class-template patterns publish no TypeMethods, so the
+             * loop below sees nothing for them; the pattern's own
+             * member list is the only record.  Match the member the
+             * way sema_find_function_method does (leaf of the
+             * qualified declaration name).  A binary operator call
+             * offers exactly one explicit argument, so a one-parameter
+             * member is viable; anything else falls through to the
+             * TypeMethod loop, which handles instantiated classes. */
+            const char* declared = item->decl->name;
+            const char* leaf = declared ? strrchr(declared, ':') : NULL;
+            leaf = leaf && leaf > declared && leaf[-1] == ':'
+                ? leaf + 1 : declared;
+            if ((leaf && strcmp(leaf, name) == 0) ||
+                (method->source_name &&
+                 strcmp(method->source_name, name) == 0)) {
+                TypeParam* parameter = item->decl->type->params;
+                int total = 0;
+                if (item->decl->func_this_param && parameter) {
+                    parameter = parameter->next;
+                }
+                while (parameter) {
+                    ++total;
+                    parameter = parameter->next;
+                }
+                if (total == 1) {
+                    return true;
+                }
+            }
         }
     }
     member_expression = expr_member(expression->binary_lhs, name,
@@ -27461,7 +28456,17 @@ static bool sema_cxx_member_operator_has_viable_candidate(
         declared_parameter = function->func_params;
         argument = probe_arguments;
         while (argument && parameter) {
-            if (cxx_conversion_rank_detail(argument->expr, parameter->type,
+            /* A dependent argument or parameter type cannot be ranked,
+             * but unrankable is not incompatible: the member may well
+             * be the intended operator (a counted_iterator's
+             * operator+(difference_type) reached from its hidden
+             * friend, say).  Only a rank failure between concrete
+             * types proves non-viability here. */
+            if (!sema_cxx_type_trait_type_is_dependent(
+                    argument->expr->type, 0u) &&
+                !sema_cxx_type_trait_type_is_dependent(
+                    parameter->type, 0u) &&
+                cxx_conversion_rank_detail(argument->expr, parameter->type,
                                            NULL) < 0) {
                 viable = false;
                 break;
@@ -27504,6 +28509,20 @@ static bool sema_rewrite_cxx_binary_operator(Expr* expression, Type* left_type) 
     Expr* call;
     bool relational_candidates_considered = false;
     if (!expression || !left_type) return false;
+    /* Dependent operands defer to the generic operator cases: with
+     * placeholder types, member and non-member operator lookup match
+     * unrelated candidates and the failure diagnostics fire for what
+     * is a well-formed pattern (for example a dependent difference
+     * type compared inside a lambda in a function template).  Only
+     * the operand types are inspected: walking the expression tree
+     * is unsafe for not-yet-analyzed subtrees. */
+    right_type = sema_expr(expression->binary_rhs);
+    right_analyzed = true;
+    if (sema_cxx_type_trait_type_is_dependent(left_type, 0u) ||
+        sema_cxx_type_trait_type_is_dependent(right_type, 0u)) {
+        return false;
+    }
+
     /* Reference expressions carry a pointer-shaped type in the front end.
      * Inspect the referred-to class for member/non-member operator lookup,
      * but keep the source expressions intact for value-category ranking. */
@@ -27513,6 +28532,19 @@ static bool sema_rewrite_cxx_binary_operator(Expr* expression, Type* left_type) 
     if (sema_cxx_rewrite_class_relational_operator(
             expression, left_type, &relational_candidates_considered)) {
         return true;
+    }
+    if (aggregate && !aggregate->cxx_class &&
+        (aggregate->kind == TYPE_STRUCT ||
+         aggregate->kind == TYPE_UNION)) {
+        /* A bare tag type for a class template pattern: member lookup
+         * and the owner comparisons below need the canonical class
+         * type, or a method found on the canonical type looks like a
+         * base-class method and the rewrite detours to a non-member
+         * candidate. */
+        Type* canonical = sema_cxx_tag_class_type(aggregate);
+        if (canonical && canonical->cxx_class) {
+            aggregate = canonical;
+        }
     }
     method = relational_candidates_considered
         ? NULL : sema_find_function_method(aggregate, name);
@@ -27526,9 +28558,15 @@ static bool sema_rewrite_cxx_binary_operator(Expr* expression, Type* left_type) 
             return true;
         }
     }
-    if (expression->kind == EXPR_NE && method &&
+    if (method &&
         !sema_cxx_member_operator_has_viable_candidate(
             aggregate, expression, name)) {
+        /* The first same-named member is not necessarily a viable
+         * binary operator: a class may declare only the unary form
+         * (a year type with operator+() and a free binary operator+,
+         * say).  Rewriting to a member call anyway poisons the
+         * expression; drop the member and let the non-member path
+         * run. */
         method = NULL;
     }
     if (aggregate && (aggregate->kind == TYPE_STRUCT ||
@@ -27592,7 +28630,9 @@ static bool sema_rewrite_cxx_binary_operator(Expr* expression, Type* left_type) 
         }
         if (!template_constraint_unsupported) {
             method = sema_find_function_method(aggregate, name);
-            if (method && method->function_decl) {
+            if (method && method->function_decl &&
+                sema_cxx_member_operator_has_viable_candidate(
+                    aggregate, expression, name)) {
                 member = expr_member(expression->binary_lhs, name,
                                      expression->loc);
                 call = expr_call(
@@ -28947,7 +29987,10 @@ static bool sema_rewrite_cxx_call_operator(Expr* expression,
         expression->call_func->kind == EXPR_PTR_MEMBER) {
         return false;
     }
-    aggregate = generic_selection_type(object_type);
+    /* The object may be reached through a reference (a functor passed
+     * as `Predicate&&` and called through the parameter, say): unwrap
+     * the reference layer before looking for the call operator. */
+    aggregate = generic_selection_type(sema_cxx_object_type(object_type));
     if (!aggregate || (aggregate->kind != TYPE_STRUCT &&
                        aggregate->kind != TYPE_UNION)) {
         return false;
@@ -28976,6 +30019,22 @@ static bool sema_rewrite_cxx_call_operator(Expr* expression,
     call = expr_call(member, expression->call_args, expression->loc);
     *expression = *call;
     return true;
+}
+
+/* True when any argument of a call carries a dependent type, analyzing
+ * arguments that have not been visited yet.  Used to defer calls whose
+ * overload set only exists after template instantiation. */
+static bool sema_cxx_call_arguments_dependent(Expr* call) {
+    if (!call || call->kind != EXPR_CALL) return false;
+    for (ExprList* argument = call->call_args; argument;
+         argument = argument->next) {
+        Type* type = argument->expr ? argument->expr->type : NULL;
+        if (!type && argument->expr) {
+            type = sema_expr(argument->expr);
+        }
+        if (type && type->cxx_dependent) return true;
+    }
+    return false;
 }
 
 static void sema_expand_cxx_lambda_captures(Expr* call) {
@@ -30976,10 +32035,12 @@ static Type* sema_expr_impl(Expr* expr) {
                 rcc_error(expr->loc,
                           "C++ pack expansion was not expanded in a call argument list");
             }
-            if (expr->cxx_lambda_captures) {
-                rcc_error(expr->loc,
-                          "capturing lambda must be immediately invoked");
-            }
+            /* A capturing lambda used as a value (passed to a function
+             * or stored in a variable) is accepted: its function type
+             * records the capture parameter count, and a call through
+             * the value pairs its arguments with the parameters after
+             * the captures.  Dependent uses defer as before through
+             * the ordinary dependent-expression handling below. */
             /* A dependent member base such as the `T` in `T::value` is
              * deliberately pre-typed by the C++ parser.  It is not an
              * object identifier and must wait for function-template
@@ -31033,6 +32094,19 @@ static Type* sema_expr_impl(Expr* expr) {
                 if (qualified_method) {
                     expr->ident_decl = qualified_method;
                     expr->type = qualified_method->type;
+                    break;
+                }
+            }
+            if (expr->ident_name) {
+                Decl* qualified_member =
+                    sema_cxx_lookup_qualified_static_data_member(
+                        expr->ident_name, expr->loc);
+                if (qualified_member) {
+                    expr->ident_decl = qualified_member;
+                    expr->type = qualified_member->type &&
+                            qualified_member->type->is_reference
+                        ? qualified_member->type->base
+                        : qualified_member->type;
                     break;
                 }
             }
@@ -31249,6 +32323,10 @@ static Type* sema_expr_impl(Expr* expr) {
             Type* t;
             expr->unary_operand = sema_contextual_bool(expr->unary_operand);
             t = expr->unary_operand->type;
+            if (t && t->cxx_dependent) {
+                expr->type = type_bool;
+                break;
+            }
             if (!type_is_scalar(t) && t->kind != TYPE_ENUM &&
                 t->kind != TYPE_ARRAY && t->kind != TYPE_FUNC) {
                 rcc_error(expr->loc, "logical not requires scalar operand");
@@ -31374,6 +32452,12 @@ static Type* sema_expr_impl(Expr* expr) {
             Type* t = sema_expr(expr->unary_operand);
             Type* base = get_pointer_base(t);
             if (!base) {
+                if (t && t->cxx_dependent) {
+                    /* Dereferencing a dependent iterator defers to
+                     * instantiation, like the arithmetic above. */
+                    expr->type = sema_dependent_expression_type();
+                    break;
+                }
                 rcc_error(expr->loc, "cannot dereference non-pointer");
                 expr->type = type_int;
             } else {
@@ -31392,7 +32476,11 @@ static Type* sema_expr_impl(Expr* expr) {
                 rcc_error(expr->loc,
                           "increment/decrement requires modifiable lvalue");
             }
-            if (!type_is_arithmetic(t) &&
+            if (t && t->cxx_dependent) {
+                /* A dependent operand (a value of a type-parameter type,
+                 * say) defers the operator's validity until
+                 * instantiation. */
+            } else if (!type_is_arithmetic(t) &&
                 !(type_is_pointer(t) && is_pointer_increment_type(t))) {
                 rcc_error(expr->loc,
                           "increment/decrement requires arithmetic or object pointer type");
@@ -32122,6 +33210,16 @@ static Type* sema_expr_impl(Expr* expr) {
             Type* left_result = type_is_array(lt) ? type_ptr(lt->base) : lt;
             Type* right_result = type_is_array(rt) ? type_ptr(rt->base) : rt;
 
+            /* A dependent operand (an iterator captured into a lambda
+             * inside a function template, say) defers: the operator is
+             * resolved when the enclosing template is instantiated.
+             * The rewrite above already declined to pick an operator
+             * for it; do not reject the arithmetic outright. */
+            if (lt->cxx_dependent || rt->cxx_dependent) {
+                expr->type = sema_dependent_expression_type();
+                break;
+            }
+
             /* Pointer arithmetic */
             if (has_nullptr) {
                 rcc_error(expr->loc,
@@ -32280,6 +33378,13 @@ static Type* sema_expr_impl(Expr* expr) {
                  * analyzes its surrounding functional-style construction,
                  * before sema_initializer supplies that destination. */
                 expr->type = NULL;
+            } else if (expr->compound_type &&
+                       expr->compound_type->cxx_dependent) {
+                /* A value-initialized temporary of a dependent type
+                 * (`integral_constant<int, kind>{}` inside a function
+                 * template) is resolved at instantiation; the dependent
+                 * placeholder has no complete definition to check yet. */
+                expr->type = expr->compound_type;
             } else if (!expr->compound_type ||
                        !type_is_complete(expr->compound_type) ||
                        expr->compound_type->kind == TYPE_FUNC ||
@@ -32394,6 +33499,15 @@ static Type* sema_expr_impl(Expr* expr) {
                 type_remove_reference(left));
             Type* right_value = generic_selection_type(
                 type_remove_reference(right));
+            if ((left_value && left_value->cxx_dependent) ||
+                (right_value && right_value->cxx_dependent)) {
+                /* An operand whose type depends on a template argument
+                 * (a member of a dependent object reached through a
+                 * placeholder, say) defers the comparison's validity
+                 * until instantiation; the result is bool either way. */
+                expr->type = type_bool;
+                break;
+            }
             bool equality = expr->kind == EXPR_EQ || expr->kind == EXPR_NE;
             bool typeinfo_equality = equality &&
                 left_value == rcc_cxx_type_info_type() &&
@@ -32515,8 +33629,16 @@ static Type* sema_expr_impl(Expr* expr) {
                  left_value->kind != TYPE_ENUM) ||
                 (!type_is_scalar(right_value) &&
                  right_value->kind != TYPE_ENUM)) {
-                rcc_error(expr->loc,
-                          "logical operator requires scalar operands");
+                /* A dependent operand (a call on a dependent object
+                 * whose result is still a placeholder, say) defers
+                 * the scalar check until instantiation. */
+                if (!sema_cxx_type_trait_type_is_dependent(left_value,
+                                                           0u) &&
+                    !sema_cxx_type_trait_type_is_dependent(right_value,
+                                                           0u)) {
+                    rcc_error(expr->loc,
+                              "logical operator requires scalar operands");
+                }
             }
             expr->type = type_int;
             break;
@@ -32589,7 +33711,8 @@ static Type* sema_expr_impl(Expr* expr) {
             if (sema_is_cxx_nullptr_expr(expr->binary_rhs)) {
                 rcc_error(expr->loc,
                           "nullptr does not support integer operators");
-            } else if (!type_is_integer(lt) || !type_is_integer(rt)) {
+            } else if (!sema_is_integer_type(lt) ||
+                       !sema_is_integer_type(rt)) {
                 rcc_error(expr->loc,
                           "integer compound assignment requires integer operands");
             }
@@ -32653,7 +33776,16 @@ static Type* sema_expr_impl(Expr* expr) {
                     sema_prepare_cxx_move_assignment(expr, lt);
                 if (!move_assignment &&
                     !implicit_cast(expr->binary_rhs, lt)) {
-                    if (sema_is_cxx_nullptr_expr(expr->binary_rhs) &&
+                    /* An assignment between dependent types (a
+                     * dereferenced dependent iterator and a dependent
+                     * value, say) defers its compatibility check
+                     * until instantiation. */
+                    bool dependent_assignment =
+                        sema_cxx_type_trait_type_is_dependent(lt, 0u) ||
+                        sema_cxx_type_trait_type_is_dependent(rt, 0u);
+                    if (dependent_assignment) {
+                        /* deferred */
+                    } else if (sema_is_cxx_nullptr_expr(expr->binary_rhs) &&
                         !type_is_pointer(lt) && lt->kind != TYPE_NULLPTR) {
                         rcc_error(expr->loc,
                                   "nullptr can only be assigned to a pointer");
@@ -33501,9 +34633,65 @@ static Type* sema_expr_impl(Expr* expr) {
                 return expr->type;
             }
             if (expr->call_func && expr->call_func->kind == EXPR_IDENT &&
+                !expr->call_func->ident_decl &&
                 current_cxx_method_owner) {
-                TypeMethod* method = sema_find_function_method(
-                    current_cxx_method_owner, expr->call_func->ident_name);
+                /* Only an unresolved callee is bound to a member of the
+                 * enclosing class here.  A callee the parser or an
+                 * operator rewrite already resolved (for example a free
+                 * operator== selected for class-type operands) must keep
+                 * its declaration: rebinding it to a same-named member
+                 * would prepend a spurious `this` argument. */
+                TypeMethod* method = NULL;
+                TypeMethod* first_method = NULL;
+                int same_name_methods = 0;
+                for (TypeMethod* candidate_method =
+                         current_cxx_method_owner->methods;
+                     candidate_method;
+                     candidate_method = candidate_method->next) {
+                    if (candidate_method->kind == TYPE_METHOD_FUNCTION &&
+                        candidate_method->name &&
+                        candidate_method->function_decl &&
+                        strcmp(candidate_method->name,
+                               expr->call_func->ident_name) == 0) {
+                        if (!first_method) first_method = candidate_method;
+                        ++same_name_methods;
+                    }
+                }
+                if (same_name_methods > 1) {
+                    /* An unqualified member call names the class's whole
+                     * overload set, not just the first method declared
+                     * with that name: a member body is a complete-class
+                     * context and must also see overloads declared later
+                     * in the class.  Run the member overload selection
+                     * used for explicit member calls over the explicit
+                     * arguments. */
+                    bool ambiguous_lookup = false;
+                    bool has_viable_candidate = false;
+                    for (argument = expr->call_args; argument;
+                         argument = argument->next) {
+                        if (!sema_cxx_is_function_overload_set(
+                                argument->expr)) {
+                            if (sema_cxx_is_untyped_braced_initializer(
+                                    argument->expr)) {
+                                sema_cxx_analyze_braced_initializer_elements(
+                                    argument->expr);
+                            } else {
+                                sema_expr(argument->expr);
+                            }
+                        }
+                    }
+                    arguments_analyzed = true;
+                    method = sema_select_cxx_member_method(
+                        expr, current_cxx_method_owner,
+                        expr->call_func->ident_name, NULL, 0, false,
+                        &ambiguous_lookup, false, &has_viable_candidate);
+                }
+                if (!method) method = first_method;
+                if (!method) {
+                    method = sema_find_function_method(
+                        current_cxx_method_owner,
+                        expr->call_func->ident_name);
+                }
                 if (method && method->function_decl) {
                     expr->call_func->ident_name = method->function_decl->name;
                     expr->call_func->ident_decl = method->function_decl;
@@ -33538,6 +34726,102 @@ static Type* sema_expr_impl(Expr* expr) {
                 }
             }
             if (expr->call_func && expr->call_func->kind == EXPR_IDENT &&
+                !expr->call_func->ident_decl &&
+                !expr->cxx_template_overload_candidate &&
+                !expr->call_method && current_cxx_method_owner &&
+                current_cxx_method_owner->cxx_class &&
+                expr->call_func->ident_name &&
+                !strstr(expr->call_func->ident_name, "::") &&
+                !sema_cxx_lookup_name(expr->call_func->ident_name,
+                                      expr->call_func->loc)) {
+                /* A functional cast on a member type of the enclosing
+                 * class (`allocator_type()` in a default argument,
+                 * `pointer()` in a default member initializer) reaches
+                 * sema as a plain call when the parser could not stamp
+                 * the cast eagerly, which is the usual case inside a
+                 * class template.  When the callee name denotes no value
+                 * or function but does name a nested type of the current
+                 * class, rewrite the node into the stamped form the
+                 * parser itself produces: a cast for a scalar target,
+                 * an initializer list for a class target. */
+                Type* cast_target = NULL;
+                bool ambiguous = false;
+                bool accessible = false;
+                if (cxx_class_resolve_nested_type_path(
+                        current_cxx_method_owner->cxx_class,
+                        expr->call_func->ident_name,
+                        current_cxx_method_owner->cxx_class,
+                        &cast_target, &ambiguous, &accessible) &&
+                    cast_target && !ambiguous && accessible) {
+                    Expr* replacement;
+                    if (cast_target->cxx_class) {
+                        replacement = expr_initializer_list(
+                            expr->call_args, expr->loc);
+                        replacement->compound_type = cast_target;
+                        replacement->compound_value_init =
+                            expr->call_args == NULL;
+                        replacement->compound_paren_init = true;
+                    } else if (!expr->call_args) {
+                        replacement = expr_cast(
+                            cast_target, expr_int(0, expr->loc),
+                            expr->loc);
+                    } else if (!expr->call_args->next) {
+                        replacement = expr_cast(
+                            cast_target, expr->call_args->expr,
+                            expr->loc);
+                    } else {
+                        replacement = NULL;
+                    }
+                    if (replacement) {
+                        *expr = *replacement;
+                        return sema_expr(expr);
+                    }
+                }
+            }
+            if (expr->call_func && expr->call_func->kind == EXPR_IDENT &&
+                !expr->call_func->ident_decl &&
+                !expr->cxx_template_overload_candidate &&
+                !expr->call_method &&
+                expr->call_func->ident_name &&
+                strstr(expr->call_func->ident_name, "::") &&
+                !sema_cxx_lookup_name(expr->call_func->ident_name,
+                                      expr->call_func->loc)) {
+                /* A functional cast on a qualified type name
+                 * (`chrono::steady_clock::time_point(...)` inside a
+                 * std::detail helper) reaches sema as a plain call when
+                 * the parser could not stamp the cast eagerly.  When
+                 * the callee name denotes no value or function but does
+                 * name a type, rewrite the node into the stamped form,
+                 * as for the unqualified member-alias case above. */
+                Type* cast_target = sema_cxx_lookup_qualified_type(
+                    expr->call_func->ident_name);
+                if (cast_target) {
+                    Expr* replacement;
+                    if (cast_target->cxx_class) {
+                        replacement = expr_initializer_list(
+                            expr->call_args, expr->loc);
+                        replacement->compound_type = cast_target;
+                        replacement->compound_value_init =
+                            expr->call_args == NULL;
+                        replacement->compound_paren_init = true;
+                    } else if (!expr->call_args) {
+                        replacement = expr_cast(
+                            cast_target, expr_int(0, expr->loc),
+                            expr->loc);
+                    } else if (!expr->call_args->next) {
+                        replacement = expr_cast(
+                            cast_target, expr->call_args->expr,
+                            expr->loc);
+                    } else {
+                        replacement = NULL;
+                    }
+                    if (replacement) {
+                        *expr = *replacement;
+                        return sema_expr(expr);
+                    }
+                }
+            }
+            if (expr->call_func && expr->call_func->kind == EXPR_IDENT &&
                 strcmp(expr->call_func->ident_name, "rin_free") == 0 &&
                 expr->call_args && expr->call_args->expr) {
                 Type* freed_type = sema_expr(expr->call_args->expr);
@@ -33560,6 +34844,32 @@ static Type* sema_expr_impl(Expr* expr) {
                 int member_template_candidate_count = 0;
                 bool member_template_constraint_unsupported = false;
                 bool ambiguous_lookup = false;
+                /* A qualified member call inside a member function,
+                 * `Base::name(...)` where Base is the current class or
+                 * one of its bases, is a call on *this with virtual
+                 * dispatch suppressed. */
+                bool qualified_on_this = false;
+                if (member->cxx_member_qualified_type &&
+                    current_cxx_this_param && current_cxx_method_owner &&
+                    owner) {
+                    Type* qualified_type =
+                        sema_cxx_tag_class_type(owner);
+                    CxxClass* qualified_class = qualified_type
+                        ? qualified_type->cxx_class
+                        : owner->cxx_class;
+                    CxxClass* current_class =
+                        current_cxx_method_owner->cxx_class;
+                    if (!current_class && current_cxx_method_owner->tag) {
+                        Type* canonical = sema_cxx_tag_class_type(
+                            current_cxx_method_owner);
+                        current_class = canonical
+                            ? canonical->cxx_class : NULL;
+                    }
+                    qualified_on_this =
+                        qualified_class && current_class &&
+                        sema_cxx_class_is_same_or_base(qualified_class,
+                                                       current_class);
+                }
                 if (owner && owner->kind == TYPE_PTR &&
                     owner->is_reference) {
                     owner = owner->base;
@@ -33570,10 +34880,38 @@ static Type* sema_expr_impl(Expr* expr) {
                 if (member->member_is_explicit_destructor) {
                     const CxxClass* destructor_owner =
                         owner ? owner->cxx_class : NULL;
-                    if (!destructor_owner || !member->member_destructor_name ||
-                        !destructor_owner->name ||
+                    /* The parser already resolved the written name to a
+                     * type; a typedef or alias for the object's class
+                     * (`holder->~holder_type()`) names the same class
+                     * even though the spellings differ.  Class-template
+                     * instances often reach sema as bare tag types with
+                     * no cxx_class link on either side, so tag identity
+                     * and canonical tag resolution also prove the match. */
+                    Type* destructor_canonical =
+                        sema_cxx_tag_class_type(
+                            member->member_destructor_type);
+                    Type* owner_canonical = sema_cxx_tag_class_type(owner);
+                    bool destructor_type_matches =
+                        member->member_destructor_type &&
+                        ((destructor_owner &&
+                          member->member_destructor_type->cxx_class ==
+                              destructor_owner) ||
+                         member->member_destructor_type == owner ||
+                         (member->member_destructor_type->tag &&
+                          owner && owner->tag &&
+                          strcmp(member->member_destructor_type->tag,
+                                 owner->tag) == 0) ||
+                         (destructor_canonical && owner_canonical &&
+                          destructor_canonical->cxx_class &&
+                          destructor_canonical->cxx_class ==
+                              owner_canonical->cxx_class));
+                    bool destructor_name_matches =
+                        destructor_owner && destructor_owner->name &&
+                        member->member_destructor_name &&
                         strcmp(destructor_owner->name,
-                               member->member_destructor_name) != 0) {
+                               member->member_destructor_name) == 0;
+                    if (!destructor_name_matches &&
+                        !destructor_type_matches) {
                         rcc_error(expr->loc,
                                   "explicit destructor name does not match the object's class");
                     }
@@ -33589,8 +34927,41 @@ static Type* sema_expr_impl(Expr* expr) {
                          owner->cxx_class, 0))) {
                     /* Dependent member lookup is completed after class
                      * template substitution; never diagnose or lower the
-                     * placeholder expression here. */
-                    expr->type = owner;
+                     * placeholder expression here.  When the owner only
+                     * reached sema as a bare tag type, a non-template
+                     * method of the canonical class is still known, and
+                     * its return type is a far better placeholder than
+                     * the object type: `!object.equal(other)` must see
+                     * the bool the method returns, not the object. */
+                    Type* canonical = sema_cxx_tag_class_type(owner);
+                    Type* known_return = NULL;
+                    if (canonical && canonical->cxx_class) {
+                        for (struct CxxMember* candidate =
+                                 canonical->cxx_class->members;
+                             candidate && !known_return;
+                             candidate = candidate->next) {
+                            Decl* declaration = candidate->decl;
+                            const char* declared = declaration
+                                ? declaration->name : NULL;
+                            const char* leaf = declared
+                                ? strrchr(declared, ':') : NULL;
+                            leaf = leaf && leaf > declared &&
+                                    leaf[-1] == ':'
+                                ? leaf + 1 : declared;
+                            if (!candidate->method ||
+                                candidate->method->member_template ||
+                                !declaration ||
+                                declaration->kind != DECL_FUNC ||
+                                !leaf ||
+                                strcmp(leaf, member->member_name) != 0 ||
+                                !declaration->type ||
+                                declaration->type->kind != TYPE_FUNC) {
+                                continue;
+                            }
+                            known_return = declaration->type->ret_type;
+                        }
+                    }
+                    expr->type = known_return ? known_return : owner;
                     break;
                 }
                 method = member->member_has_template_arguments
@@ -33708,7 +35079,8 @@ static Type* sema_expr_impl(Expr* expr) {
                     expr->cxx_selected_method = method;
                     arguments_analyzed = true;
                     if (member->cxx_member_qualified_type &&
-                        method->function_decl->func_this_param) {
+                        method->function_decl->func_this_param &&
+                        !qualified_on_this) {
                         rcc_error(expr->loc,
                                   "non-static member function '%s' requires an object",
                                   member->member_name);
@@ -33736,7 +35108,14 @@ static Type* sema_expr_impl(Expr* expr) {
                     expr->call_func = function_expression;
                     if (method->function_decl->func_this_param) {
                         Expr* this_argument;
-                        if (member->kind == EXPR_PTR_MEMBER) {
+                        if (qualified_on_this) {
+                            this_argument = expr_ident(
+                                "this", member->loc);
+                            this_argument->ident_decl =
+                                current_cxx_this_param;
+                            this_argument->type =
+                                current_cxx_this_param->type;
+                        } else if (member->kind == EXPR_PTR_MEMBER) {
                             this_argument = member->member_base;
                         } else {
                             this_argument = expr_unary(
@@ -33748,7 +35127,8 @@ static Type* sema_expr_impl(Expr* expr) {
                         /* Establish the source object's type before deciding
                          * whether an inherited-base conversion is needed. */
                         sema_expr(this_argument);
-                        if (member->kind != EXPR_PTR_MEMBER &&
+                        if (!qualified_on_this &&
+                            member->kind != EXPR_PTR_MEMBER &&
                             !expr->cxx_temporary_owner) {
                             sema_prepare_class_prvalue_cleanup(
                                 member->member_base,
@@ -33786,7 +35166,7 @@ static Type* sema_expr_impl(Expr* expr) {
                         implicit_argument->next = expr->call_args;
                         expr->call_args = implicit_argument;
                         sema_expr(this_argument);
-                        if (method->is_virtual) {
+                        if (method->is_virtual && !qualified_on_this) {
                             if (method->vtable_index < 0 ||
                                 !method->vtable_symbol) {
                                 rcc_error(expr->loc,
@@ -33972,6 +35352,21 @@ static Type* sema_expr_impl(Expr* expr) {
                 /* Could be pointer to function */
                 if (ft && ft->kind == TYPE_PTR && ft->base && ft->base->kind == TYPE_FUNC) {
                     ft = ft->base;
+                } else if (ft && (ft->kind == TYPE_STRUCT ||
+                                  ft->kind == TYPE_UNION) &&
+                           (ft->cxx_dependent ||
+                            sema_cxx_call_arguments_dependent(expr))) {
+                    /* A call on a functor object (a ranges CPO, say)
+                     * whose own type or arguments are dependent cannot
+                     * resolve the operator() overload set until
+                     * instantiation; the materializer already declined
+                     * every candidate for that reason.  Accept the call
+                     * as dependent.  (The object's own dependence must
+                     * suffice: an argument node's recorded type can be
+                     * a stale result from another instantiation's
+                     * analysis of the shared body.) */
+                    expr->type = sema_dependent_expression_type();
+                    break;
                 } else {
                     rcc_error(expr->loc, "called object is not a function");
                     expr->type = type_int;
@@ -34031,6 +35426,23 @@ static Type* sema_expr_impl(Expr* expr) {
                 current_cxx_immediate_invocation_context = true;
             }
             parameter = ft->params;
+            if (ft->cxx_lambda_capture_count > 0 &&
+                expr->call_func->kind == EXPR_IDENT &&
+                !(expr->call_func->ident_decl &&
+                  expr->call_func->ident_decl->kind == DECL_FUNC)) {
+                /* A call through a lambda VALUE (a variable or
+                 * parameter holding the closure): the leading capture
+                 * parameters are bound by the closure itself, so the
+                 * call arguments pair with the parameters that follow
+                 * them.  A direct call on the lambda expression is
+                 * excluded: its captures were already spliced into the
+                 * argument list by sema_expand_cxx_lambda_captures. */
+                int skip = ft->cxx_lambda_capture_count;
+                while (parameter && skip > 0) {
+                    parameter = parameter->next;
+                    --skip;
+                }
+            }
             argument = expr->call_args;
             while (argument) {
                 bool unresolved_function_overload =
@@ -34392,6 +35804,16 @@ static Type* sema_expr_impl(Expr* expr) {
                     expr->type = type_int;
                     break;
                 }
+            }
+
+            if (bt && bt->cxx_dependent) {
+                /* The base object is dependent (a type parameter, or an
+                 * access into one that was itself deferred): the member
+                 * is resolved after substitution, so defer here before
+                 * the structural check can reject the stand-in type of
+                 * an inner access (`value.storage_.current`). */
+                expr->type = sema_dependent_scalar_type();
+                break;
             }
 
             if (!bt || (bt->kind != TYPE_STRUCT && bt->kind != TYPE_UNION)) {
@@ -34783,6 +36205,86 @@ static void sema_validate_c23_fallthrough_stmt(
     }
 }
 
+/* Whether any part of an expression involves a dependent type: the
+ * node's own recorded type, a member base, a cast target, a callee, or
+ * (for a static member access) the owning class of the resolved
+ * declaration.  Used to decide whether a constant evaluation that
+ * failed was really a dependent expression whose value only exists at
+ * instantiation. */
+static bool sema_expr_tree_has_dependent_type(const Expr* expr,
+                                              unsigned depth) {
+    if (!expr || depth > 32u) return false;
+    if (sema_cxx_type_trait_type_is_dependent(expr->type, 0u)) {
+        return true;
+    }
+    switch (expr->kind) {
+        case EXPR_IDENT:
+            if (expr->ident_decl &&
+                (sema_cxx_type_trait_type_is_dependent(
+                     expr->ident_decl->type, 0u) ||
+                 (expr->ident_decl->var_cxx_owner_class &&
+                  sema_cxx_type_trait_type_is_dependent(
+                      expr->ident_decl->var_cxx_owner_class->type, 0u)))) {
+                return true;
+            }
+            return false;
+        case EXPR_MEMBER:
+        case EXPR_PTR_MEMBER:
+            return sema_expr_tree_has_dependent_type(expr->member_base,
+                                                     depth + 1u);
+        case EXPR_CAST:
+            return sema_cxx_type_trait_type_is_dependent(expr->cast_type,
+                                                         0u) ||
+                   sema_expr_tree_has_dependent_type(expr->cast_expr,
+                                                     depth + 1u);
+        case EXPR_CALL:
+            if (sema_expr_tree_has_dependent_type(expr->call_func,
+                                                  depth + 1u)) {
+                return true;
+            }
+            for (const ExprList* arg = expr->call_args; arg;
+                 arg = arg->next) {
+                if (sema_expr_tree_has_dependent_type(arg->expr,
+                                                      depth + 1u)) {
+                    return true;
+                }
+            }
+            return false;
+        case EXPR_COND:
+            return sema_expr_tree_has_dependent_type(expr->cond_test,
+                                                     depth + 1u) ||
+                   sema_expr_tree_has_dependent_type(expr->cond_then,
+                                                     depth + 1u) ||
+                   sema_expr_tree_has_dependent_type(expr->cond_else,
+                                                     depth + 1u);
+        case EXPR_INDEX:
+            return sema_expr_tree_has_dependent_type(expr->index_base,
+                                                     depth + 1u) ||
+                   sema_expr_tree_has_dependent_type(expr->index_expr,
+                                                     depth + 1u);
+        case EXPR_COMMA:
+            return sema_expr_tree_has_dependent_type(expr->binary_rhs,
+                                                     depth + 1u);
+        default:
+            break;
+    }
+    if (expr->kind >= EXPR_ADD && expr->kind <= EXPR_RSHIFT_ASSIGN) {
+        return sema_expr_tree_has_dependent_type(expr->binary_lhs,
+                                                 depth + 1u) ||
+               sema_expr_tree_has_dependent_type(expr->binary_rhs,
+                                                 depth + 1u);
+    }
+    if (expr->kind == EXPR_NOT || expr->kind == EXPR_NEG ||
+        expr->kind == EXPR_BITNOT || expr->kind == EXPR_DEREF ||
+        expr->kind == EXPR_ADDR || expr->kind == EXPR_PREINC ||
+        expr->kind == EXPR_PREDEC || expr->kind == EXPR_POSTINC ||
+        expr->kind == EXPR_POSTDEC) {
+        return sema_expr_tree_has_dependent_type(expr->unary_operand,
+                                                 depth + 1u);
+    }
+    return false;
+}
+
 static void sema_stmt(Stmt* stmt) {
     if (!stmt) return;
 
@@ -34811,6 +36313,18 @@ static void sema_stmt(Stmt* stmt) {
                 Stmt* selected;
                 if (!sema_eval_constexpr_scalar_expr(
                         stmt->if_cond, NULL, 0, &condition)) {
+                    if (sema_cxx_expression_is_dependent(stmt->if_cond) ||
+                        sema_expr_tree_has_dependent_type(stmt->if_cond, 0u)) {
+                        /* A dependent condition (a trait access on a
+                         * dependent class-template instance, say) is
+                         * only evaluable at instantiation; analyze both
+                         * branches like a runtime if. */
+                        sema_stmt(stmt->if_then);
+                        if (stmt->if_else) {
+                            sema_stmt(stmt->if_else);
+                        }
+                        break;
+                    }
                     rcc_error(stmt->if_cond->loc,
                               "if constexpr condition is not a constant expression");
                     break;
@@ -34989,6 +36503,7 @@ static void sema_stmt(Stmt* stmt) {
                 } else if (!current_func_auto_return_pending &&
                            current_func_ret &&
                            current_func_ret->kind != TYPE_VOID &&
+                           !current_func_ret->cxx_dependent &&
                            (!stmt->return_val->type ||
                             !stmt->return_val->type->cxx_dependent)) {
                     if (!implicit_cast(stmt->return_val, current_func_ret)) {
@@ -35896,6 +37411,8 @@ static bool sema_fold_nonfinite_builtin(Expr* expression,
     Type* result_type;
     bool is_nan;
     bool is_float;
+    bool is_signaling = false;
+    bool is_long_double = false;
     int argument_count = 0;
     uint64_t payload = 0u;
     double value;
@@ -35908,18 +37425,41 @@ static bool sema_fold_nonfinite_builtin(Expr* expression,
                strcmp(name, "__builtin_huge_valf") == 0) {
         is_nan = false;
         is_float = true;
+    } else if (strcmp(name, "__builtin_infl") == 0 ||
+               strcmp(name, "__builtin_huge_vall") == 0) {
+        is_nan = false;
+        is_float = false;
+        is_long_double = true;
     } else if (strcmp(name, "__builtin_nan") == 0) {
         is_nan = true;
         is_float = false;
     } else if (strcmp(name, "__builtin_nanf") == 0) {
         is_nan = true;
         is_float = true;
+    } else if (strcmp(name, "__builtin_nanl") == 0) {
+        is_nan = true;
+        is_float = false;
+        is_long_double = true;
+    } else if (strcmp(name, "__builtin_nans") == 0) {
+        is_nan = true;
+        is_float = false;
+        is_signaling = true;
+    } else if (strcmp(name, "__builtin_nansf") == 0) {
+        is_nan = true;
+        is_float = true;
+        is_signaling = true;
+    } else if (strcmp(name, "__builtin_nansl") == 0) {
+        is_nan = true;
+        is_float = false;
+        is_signaling = true;
+        is_long_double = true;
     } else {
         return false;
     }
 
     function = expression->call_func;
-    result_type = is_float ? type_float : type_double;
+    result_type = is_long_double ? type_long_double
+        : is_float ? type_float : type_double;
     for (argument = expression->call_args; argument;
          argument = argument->next) {
         sema_expr(argument->expr);
@@ -35944,14 +37484,28 @@ static bool sema_fold_nonfinite_builtin(Expr* expression,
 
     if (is_nan) {
         if (is_float) {
-            uint32_t bits = UINT32_C(0x7fc00000) |
+            /* A signaling NaN keeps the quiet bit clear and a nonzero
+             * payload; a quiet NaN sets the quiet bit.  The folded value
+             * is carried as a double, whose own NaN pattern preserves
+             * the distinction for float and long double results. */
+            uint32_t bits = (is_signaling
+                                 ? UINT32_C(0x7f800000)
+                                 : UINT32_C(0x7fc00000)) |
                 ((uint32_t)payload & UINT32_C(0x003fffff));
             float float_value;
+            if (is_signaling && (bits & UINT32_C(0x007fffff)) == 0) {
+                bits |= UINT32_C(0x00000001);
+            }
             memcpy(&float_value, &bits, sizeof(float_value));
             value = (double)float_value;
         } else {
-            uint64_t bits = UINT64_C(0x7ff8000000000000) |
+            uint64_t bits = (is_signaling
+                                 ? UINT64_C(0x7ff0000000000000)
+                                 : UINT64_C(0x7ff8000000000000)) |
                 (payload & UINT64_C(0x0007ffffffffffff));
+            if (is_signaling && (bits & UINT64_C(0x000fffffffffffff)) == 0) {
+                bits |= UINT64_C(0x0000000000000001);
+            }
             memcpy(&value, &bits, sizeof(value));
         }
     } else {
@@ -36068,6 +37622,89 @@ static bool sema_compiler_builtin_call(Expr* expr) {
         }
         function->type = type_ptr(type_void);
         expr->type = type_void;
+        return true;
+    }
+    if (strcmp(name, "__builtin_addressof") == 0) {
+        Type* argument_type = NULL;
+        for (argument = expr->call_args; argument;
+             argument = argument->next) {
+            sema_expr(argument->expr);
+            ++argument_count;
+        }
+        if (argument_count != 1) {
+            rcc_error(expr->loc,
+                      "__builtin_addressof expects 1 argument, got %d",
+                      argument_count);
+        }
+        first = expr->call_args ? expr->call_args->expr : NULL;
+        if (first && first->type) {
+            argument_type = first->type;
+            if (argument_type->kind == TYPE_PTR &&
+                argument_type->is_reference) {
+                argument_type = argument_type->base;
+            }
+        }
+        if (!argument_type) {
+            rcc_error(expr->loc,
+                      "__builtin_addressof expects an lvalue argument");
+            argument_type = type_void;
+        }
+        function->type = type_ptr(type_ptr(argument_type));
+        expr->type = type_ptr(argument_type);
+        return true;
+    }
+    if (strcmp(name, "__builtin_memcpy") == 0 ||
+        strcmp(name, "__builtin_memmove") == 0 ||
+        strcmp(name, "__builtin_memset") == 0 ||
+        strcmp(name, "__builtin_memcmp") == 0) {
+        bool is_set_or_cmp = strcmp(name, "__builtin_memset") == 0 ||
+                             strcmp(name, "__builtin_memcmp") == 0;
+        for (argument = expr->call_args; argument;
+             argument = argument->next) {
+            sema_expr(argument->expr);
+            ++argument_count;
+        }
+        if (argument_count != 3) {
+            rcc_error(expr->loc, "%s expects 3 arguments, got %d", name,
+                      argument_count);
+        }
+        first = expr->call_args ? expr->call_args->expr : NULL;
+        second = expr->call_args && expr->call_args->next
+            ? expr->call_args->next->expr : NULL;
+        third = expr->call_args && expr->call_args->next &&
+                expr->call_args->next->next
+            ? expr->call_args->next->next->expr : NULL;
+        if (!first || !first->type ||
+            (first->type->kind != TYPE_PTR &&
+             first->type->kind != TYPE_ARRAY)) {
+            rcc_error(expr->loc,
+                      "%s expects a pointer destination", name);
+        }
+        if (!is_set_or_cmp && (!second || !second->type ||
+            (second->type->kind != TYPE_PTR &&
+             second->type->kind != TYPE_ARRAY))) {
+            rcc_error(expr->loc,
+                      "%s expects a pointer source", name);
+        }
+        if (is_set_or_cmp && second && second->type &&
+            !type_is_integer(second->type) &&
+            second->type->kind != TYPE_PTR &&
+            second->type->kind != TYPE_ARRAY) {
+            rcc_error(expr->loc,
+                      "%s expects an integer or pointer second argument",
+                      name);
+        }
+        if (!third || !third->type || !type_is_integer(third->type)) {
+            rcc_error(expr->loc,
+                      "%s expects an integer byte count", name);
+        }
+        if (strcmp(name, "__builtin_memcmp") == 0) {
+            function->type = type_ptr(type_int);
+            expr->type = type_int;
+        } else {
+            function->type = type_ptr(type_ptr(type_void));
+            expr->type = type_ptr(type_void);
+        }
         return true;
     }
     {
@@ -38812,13 +40449,22 @@ static void sema_initializer(Type* type, Expr* initializer) {
             sema_expr(initializer);
         }
         if (type->kind == TYPE_STRUCT || type->kind == TYPE_UNION) {
+            /* Copy-initializing a value from a reference-typed source
+             * (`T r = ref_returning_call();`) copies the referred object:
+             * compare against the referred type, not the reference
+             * carrier. */
+            Type* source_type = initializer->type;
+            if (source_type && source_type->kind == TYPE_PTR &&
+                source_type->is_reference) {
+                source_type = source_type->base;
+            }
             bool guaranteed_call_prvalue_elision =
                 rcc_parser_is_cxx_mode() &&
                 rcc_parser_cxx_standard_at_least(17) &&
                 initializer->kind == EXPR_CALL &&
                 !is_lvalue(initializer) && !is_xvalue(initializer);
             if (rcc_parser_is_cxx_mode() && type->cxx_class &&
-                initializer->type && type_is_compatible(type, initializer->type) &&
+                source_type && type_is_compatible(type, source_type) &&
                 !sema_cxx_trivially_copyable(type, 0) &&
                 sema_cxx_type_has_destructor_cleanup(type, 0) &&
                 !guaranteed_call_prvalue_elision) {
@@ -38826,11 +40472,11 @@ static void sema_initializer(Type* type, Expr* initializer) {
                           "C++ scope-cleanup object requires a validated direct constructor");
                 return;
             }
-            if (!type_is_compatible(type, initializer->type)) {
+            if (!type_is_compatible(type, source_type)) {
                 if (rcc_parser_is_cxx_mode() &&
                     type->kind == TYPE_STRUCT &&
-                    initializer->type &&
-                    initializer->type->kind == TYPE_STRUCT &&
+                    source_type &&
+                    source_type->kind == TYPE_STRUCT &&
                     implicit_cast(initializer, type)) {
                     return;
                 }
@@ -40498,7 +42144,54 @@ static bool sema_resolve_function_noexcept(Decl* declaration) {
     }
     Decl* saved_resolution = current_noexcept_resolution;
     current_noexcept_resolution = declaration;
-    sema_expr(declaration->func_noexcept_expr);
+    /* The operand is also written in the scope of the function's class:
+     * it may name the class's own members and member types
+     * (`noexcept(alloc_traits::is_always_equal::value)` in a member of
+     * basic_string).  Install the declaring class and namespace as the
+     * lookup context alongside the parameter bindings below. */
+    Type* saved_method_owner = current_cxx_method_owner;
+    CxxNamespace* saved_namespace = current_cxx_namespace;
+    Decl* saved_this_param = current_cxx_this_param;
+    if (declaration->func_method_owner) {
+        current_cxx_method_owner = declaration->func_method_owner;
+        current_cxx_namespace = sema_decl_namespace(declaration);
+        current_cxx_this_param = declaration->func_this_param;
+    }
+    /* A noexcept operand is an unevaluated context in the function's own
+     * scope: it may name the function's parameters (`noexcept(f(value))`).
+     * Resolution can be requested before the definition's own analysis
+     * enters its function scope (or for a declaration without a body), so
+     * bind the parameters here.  The label list belongs to any enclosing
+     * function under analysis and is preserved across the nested scope. */
+    {
+        Symbol* saved_labels = g_symtab->labels;
+        bool entered_scope = false;
+        if (declaration->func_params || declaration->func_this_param) {
+            symtab_enter_function(g_symtab);
+            entered_scope = true;
+            if (declaration->func_this_param &&
+                declaration->func_this_param->name) {
+                Symbol* this_symbol = symtab_define(
+                    g_symtab, declaration->func_this_param->name,
+                    SYM_PARAM, declaration->func_this_param->type,
+                    declaration->func_this_param->loc);
+                if (this_symbol) {
+                    this_symbol->decl = declaration->func_this_param;
+                }
+            }
+            for (DeclList* p = declaration->func_params; p; p = p->next) {
+                if (p->decl && p->decl->name) {
+                    Symbol* psym = symtab_define(g_symtab, p->decl->name,
+                                                 SYM_PARAM, p->decl->type,
+                                                 p->decl->loc);
+                    if (psym) psym->decl = p->decl;
+                }
+            }
+        }
+        sema_expr(declaration->func_noexcept_expr);
+        if (entered_scope) symtab_leave_function(g_symtab);
+        g_symtab->labels = saved_labels;
+    }
     resolved = sema_eval_constexpr_scalar_expr(
         declaration->func_noexcept_expr, NULL, 0, &value) &&
         !value.is_floating;
@@ -40513,6 +42206,9 @@ static bool sema_resolve_function_noexcept(Decl* declaration) {
         declaration->type->function_is_noexcept =
             declaration->func_is_noexcept;
     }
+    current_cxx_method_owner = saved_method_owner;
+    current_cxx_namespace = saved_namespace;
+    current_cxx_this_param = saved_this_param;
     current_noexcept_resolution = saved_resolution;
     return resolved;
 }
@@ -42201,7 +43897,9 @@ static void sema_decl_impl(Decl* decl) {
     switch (decl->kind) {
         case DECL_STATIC_ASSERT: {
             if (sema_cxx_expression_is_dependent(
-                    decl->static_assert_expr)) {
+                    decl->static_assert_expr) ||
+                sema_expr_tree_has_dependent_type(
+                    decl->static_assert_expr, 0u)) {
                 break;
             }
             Type* condition_type = sema_expr(decl->static_assert_expr);
@@ -42432,6 +44130,49 @@ static void sema_decl_impl(Decl* decl) {
                     current_cxx_static_local_initializer;
                 bool saved_automatic_initializer_context =
                     current_cxx_automatic_variable_initializer;
+                Type* saved_method_owner = current_cxx_method_owner;
+                if (!current_cxx_method_owner && decl->name) {
+                    /* A static data member's initializer is written in
+                     * the scope of its class, so unqualified sibling
+                     * member names must resolve there while it is
+                     * analyzed.  The parser records the owning class on
+                     * the published declaration; use it when present,
+                     * since the qualified name alone cannot distinguish
+                     * explicit specializations of one class template. */
+                    if (decl->var_cxx_owner_class &&
+                        decl->var_cxx_owner_class->type) {
+                        current_cxx_method_owner =
+                            decl->var_cxx_owner_class->type;
+                    }
+                    /* A class member's declaration name is
+                     * qualified with the owner's name; recover the
+                     * owner type from it for the duration. */
+                    const char* separator = strrchr(decl->name, ':');
+                    if (!current_cxx_method_owner && separator &&
+                        separator > decl->name &&
+                        separator[-1] == ':') {
+                        size_t owner_length =
+                            (size_t)(separator - decl->name - 1);
+                        char* owner_name =
+                            ast_arena_alloc(owner_length + 1u);
+                        Type* owner_type;
+                        memcpy(owner_name, decl->name, owner_length);
+                        owner_name[owner_length] = '\0';
+                        owner_type = rcc_parser_lookup_type(owner_name);
+                        if (!owner_type) {
+                            owner_type =
+                                rcc_parser_cxx_find_class_type(owner_name);
+                        }
+                        if (!owner_type) {
+                            owner_type =
+                                rcc_parser_cxx_find_instance_class_type(
+                                    owner_name);
+                        }
+                        if (owner_type && owner_type->cxx_class) {
+                            current_cxx_method_owner = owner_type;
+                        }
+                    }
+                }
                 current_cxx_static_variable_initializer =
                     is_global || decl->var_is_static_local ||
                     decl->var_is_thread_local;
@@ -42445,6 +44186,7 @@ static void sema_decl_impl(Decl* decl) {
                     !decl->var_is_thread_local &&
                     !decl->var_is_block_extern;
                 sema_initializer(decl->type, decl->var_init);
+                current_cxx_method_owner = saved_method_owner;
                 current_cxx_static_variable_initializer =
                     saved_static_initializer_context;
                 current_cxx_global_variable_initializer =
@@ -42454,8 +44196,15 @@ static void sema_decl_impl(Decl* decl) {
                 current_cxx_automatic_variable_initializer =
                     saved_automatic_initializer_context;
                 if (decl->var_is_constinit) {
-                    bool valid_constinit = false;
-                    if (sema_constexpr_scalar_type(decl->type)) {
+                    /* A dependent initializer (for example a variable
+                     * template's `trait<T>::value`) cannot be evaluated
+                     * until instantiation; defer its validation instead of
+                     * rejecting it at the pattern. */
+                    bool valid_constinit =
+                        sema_cxx_expression_is_dependent(decl->var_init) ||
+                        sema_expr_tree_has_dependent_type(decl->var_init, 0u);
+                    if (!valid_constinit &&
+                        sema_constexpr_scalar_type(decl->type)) {
                         SemaConstexprScalar value;
                         valid_constinit =
                             sema_eval_constexpr_scalar_object(
@@ -42478,11 +44227,16 @@ static void sema_decl_impl(Decl* decl) {
                     }
                 }
                 if (decl->var_is_constexpr) {
-                    bool valid_constexpr = false;
+                    /* As with constinit above, a dependent initializer is
+                     * validated at instantiation, not at the pattern. */
+                    bool valid_constexpr =
+                        sema_cxx_expression_is_dependent(decl->var_init) ||
+                        sema_expr_tree_has_dependent_type(decl->var_init, 0u);
                     bool leaves_indeterminate_scalar =
                         sema_constexpr_constructor_leaves_indeterminate_scalar(
                             decl->type, decl->var_init);
-                    if (sema_constexpr_scalar_type(decl->type)) {
+                    if (!valid_constexpr &&
+                        sema_constexpr_scalar_type(decl->type)) {
                         SemaConstexprScalar constexpr_value;
                         valid_constexpr =
                             sema_eval_constexpr_scalar_expr(
@@ -42491,7 +44245,8 @@ static void sema_decl_impl(Decl* decl) {
                             sema_constexpr_scalar_convert(
                                 &constexpr_value, decl->type,
                                 &constexpr_value);
-                    } else if (sema_constexpr_aggregate_type(decl->type)) {
+                    } else if (!valid_constexpr &&
+                               sema_constexpr_aggregate_type(decl->type)) {
                         valid_constexpr = !leaves_indeterminate_scalar &&
                             sema_validate_constexpr_object(
                                 decl->type, decl->var_init);
@@ -42713,7 +44468,9 @@ static void sema_decl_impl(Decl* decl) {
                 if (!decl->func_is_template_instance &&
                     !redeclaration_prior->func_is_template_instance &&
                     decl->func_is_noexcept !=
-                        redeclaration_prior->func_is_noexcept) {
+                        redeclaration_prior->func_is_noexcept &&
+                    !sema_cxx_decls_are_specialization_counterparts(
+                        decl, redeclaration_prior)) {
                     rcc_error(decl->loc,
                               "declaration of '%s' has a different exception specification",
                               decl->name);
@@ -42822,6 +44579,44 @@ analyze_function_body:
                 }
                 current_cxx_method_owner = decl->func_method_owner;
                 current_cxx_this_param = decl->func_this_param;
+                if (!current_cxx_method_owner) {
+                    /* A lambda is lowered to a free function whose capture
+                     * parameters include the enclosing object as a
+                     * parameter named `this` when the lambda captures it.
+                     * Unqualified member names in the lambda body are
+                     * written in the enclosing class's scope, so install
+                     * that class (and the capture as the this parameter)
+                     * as the member lookup context for the body.  No
+                     * user-written function can have a parameter named
+                     * `this`, so this cannot misfire on ordinary code. */
+                    for (DeclList* p = decl->func_params; p; p = p->next) {
+                        Decl* parameter = p->decl;
+                        Type* parameter_type;
+                        if (!parameter || !parameter->name ||
+                            strcmp(parameter->name, "this") != 0 ||
+                            !parameter->type) {
+                            continue;
+                        }
+                        parameter_type = parameter->type;
+                        if (parameter_type->kind == TYPE_PTR &&
+                            parameter_type->base &&
+                            (parameter_type->base->kind == TYPE_STRUCT ||
+                             parameter_type->base->kind == TYPE_UNION) &&
+                            parameter_type->base->cxx_class) {
+                            Type* owner_type = parameter_type->base;
+                            /* The captured `this` type is a snapshot
+                             * taken inside the enclosing member's parse;
+                             * prefer the canonical class type, which
+                             * carries the complete method list. */
+                            if (owner_type->cxx_class->type) {
+                                owner_type = owner_type->cxx_class->type;
+                            }
+                            current_cxx_method_owner = owner_type;
+                            current_cxx_this_param = parameter;
+                        }
+                        break;
+                    }
+                }
                 current_cxx_function_decl = decl;
                 for (DeclList* p = decl->func_params; p; p = p->next) {
                     if (p->decl && p->decl->param_array_type) {
