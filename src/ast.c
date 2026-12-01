@@ -218,6 +218,10 @@ Type* type_ptr(Type* base) {
     t->cxx_nontrivial = false;
     t->cxx_dependent = false;
     t->cxx_dependent_alias_template = false;
+    t->cxx_dependent_member_chain = false;
+    t->cxx_alias_sfinae_template = NULL;
+    t->cxx_alias_sfinae_args = NULL;
+    t->cxx_alias_sfinae_arg_count = 0;
     t->cxx_class = NULL;
     t->cxx_namespace = NULL;
     t->cxx_scope_identity = NULL;
@@ -284,6 +288,10 @@ Type* type_array(Type* base, int len) {
     t->cxx_nontrivial = false;
     t->cxx_dependent = false;
     t->cxx_dependent_alias_template = false;
+    t->cxx_dependent_member_chain = false;
+    t->cxx_alias_sfinae_template = NULL;
+    t->cxx_alias_sfinae_args = NULL;
+    t->cxx_alias_sfinae_arg_count = 0;
     t->cxx_class = NULL;
     t->cxx_namespace = NULL;
     t->cxx_scope_identity = NULL;
@@ -362,6 +370,10 @@ Type* type_struct(const char* tag) {
     t->cxx_nontrivial = false;
     t->cxx_dependent = false;
     t->cxx_dependent_alias_template = false;
+    t->cxx_dependent_member_chain = false;
+    t->cxx_alias_sfinae_template = NULL;
+    t->cxx_alias_sfinae_args = NULL;
+    t->cxx_alias_sfinae_arg_count = 0;
     t->cxx_class = NULL;
     t->cxx_namespace = NULL;
     t->cxx_scope_identity = NULL;
@@ -386,6 +398,10 @@ Type* type_union(const char* tag) {
     t->cxx_nontrivial = false;
     t->cxx_dependent = false;
     t->cxx_dependent_alias_template = false;
+    t->cxx_dependent_member_chain = false;
+    t->cxx_alias_sfinae_template = NULL;
+    t->cxx_alias_sfinae_args = NULL;
+    t->cxx_alias_sfinae_arg_count = 0;
     t->cxx_class = NULL;
     t->cxx_namespace = NULL;
     t->cxx_scope_identity = NULL;
@@ -1093,7 +1109,9 @@ bool type_is_same_template_argument(Type* a, Type* b) {
         a->cxx_dependent_underlying_type !=
             b->cxx_dependent_underlying_type ||
         a->cxx_dependent_alias_template !=
-            b->cxx_dependent_alias_template) {
+            b->cxx_dependent_alias_template ||
+        a->cxx_dependent_member_chain !=
+            b->cxx_dependent_member_chain) {
         return false;
     }
     if (a == b) return true;

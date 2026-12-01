@@ -51,6 +51,14 @@ struct CxxDependentFunctionTemplateCall {
     int* candidate_explicit_argument_counts;
     bool* candidate_explicit_arguments_valid;
     bool explicit_arguments_specified;
+    /* A dependent call whose callee had not been declared yet when the
+     * call was parsed (the callee is declared later in the translation
+     * unit) has no snapshotted candidates.  Its name and its generically
+     * parsed explicit arguments are retained instead; candidates are
+     * collected by name when the call is resolved. */
+    const char* unresolved_name;
+    CxxParsedTemplateArgument* unresolved_explicit_arguments;
+    int unresolved_explicit_argument_count;
 };
 
 typedef enum {
@@ -137,6 +145,10 @@ typedef struct TypeParam {
     const char* deprecated_message;
     /* C++20 [[no_unique_address]] on a class field. */
     bool cxx_no_unique_address;
+    /* Promoted member of an anonymous struct/union: the member is
+     * named as if it belonged to the enclosing class, but its storage
+     * is inside the preceding anonymous-aggregate anchor field. */
+    bool cxx_from_anonymous_aggregate;
     unsigned char cxx_access;
     struct TypeParam* next;
 } TypeParam;
@@ -289,6 +301,10 @@ struct Type {
     uint32_t cxx_constructor_arity_mask;
     struct CxxTemplate* cxx_template;
     int cxx_template_param_index;
+    /* For a lambda function type: how many of the leading parameters
+     * are captures (bound by the closure value, not supplied by a
+     * call through the value).  Zero for ordinary function types. */
+    int cxx_lambda_capture_count;
     /* Scope that owns cxx_template_param_index for dependent type patterns. */
     struct CxxTemplate* cxx_template_param_context;
     /* Dependent nested type name such as `T::value_type`.  The owner
@@ -298,6 +314,11 @@ struct Type {
     /* A dependent `T::template alias<...>` type-id retains its explicit
      * specialization arguments until T is known. */
     bool cxx_dependent_alias_template;
+    /* A member type of a dependent template-id, such as the `::other` in
+     * `T::template rebind<U>::other`: cxx_dependent_alias_owner holds the
+     * dependent owner type-id and cxx_dependent_member_name the member
+     * (a nested template-id when cxx_template_args are present). */
+    bool cxx_dependent_member_chain;
     /* A dependent nested alias template used as a template-template argument
      * retains its owner until that class-template specialization is known. */
     bool cxx_dependent_template_template_argument;
@@ -311,6 +332,14 @@ struct Type {
     Type* cxx_dependent_class_template_owner;
     Type** cxx_template_args;
     int cxx_template_arg_count;
+    /* SFINAE annotation on a folded alias-template-id whose target
+     * ignores its arguments (the void_t idiom): the alias template and
+     * its dependent argument types, retained so class partial
+     * specialization selection can validate the arguments by
+     * substitution.  Inert for every other consumer. */
+    struct CxxTemplate* cxx_alias_sfinae_template;
+    Type** cxx_alias_sfinae_args;
+    int cxx_alias_sfinae_arg_count;
     /* A dependent template-id argument can be a type-pack expansion (for
      * example `Box<Head, Tail...>`).  This parallel bitmap is present only
      * for pattern types and remains clear on concrete specializations. */
@@ -411,6 +440,7 @@ bool rcc_parser_is_cxx_mode(void);
 void rcc_parser_set_cxx_standard(int standard);
 bool rcc_parser_cxx_standard_at_least(int standard);
 void rcc_parser_function_scope_push(const char* name);
+const char* rcc_parser_current_function_name(void);
 void rcc_parser_function_scope_pop(void);
 bool rcc_parser_in_function_scope(void);
 void rcc_parser_reset_type_scopes(void);
@@ -428,6 +458,10 @@ int rcc_parser_parse_explicit_alignment(void);
 Type* rcc_parser_apply_explicit_alignment(Type* type, int alignment,
                                            SourceLoc loc);
 Type* rcc_parser_lookup_type(const char* name);
+Type* rcc_parser_cxx_find_class_type(const char* name);
+Type* rcc_parser_cxx_find_instance_class_type(const char* name);
+Type* rcc_parser_cxx_find_template_class_type(const char* name);
+Type* rcc_parser_cxx_template_parameter_type(const char* name);
 void rcc_parser_define_type(const char* name, Type* type);
 void* rcc_parser_type_scope_mark(void);
 void rcc_parser_type_scope_restore(void* mark);
@@ -472,6 +506,11 @@ bool rcc_parser_cxx_complete_inherited_constructor_member_initializers(
 Expr* rcc_parse_cxx_concept_expression(void);
 Expr* rcc_parse_cxx_dependent_member(void);
 Expr* rcc_parse_cxx_qualified_template_member(void);
+Expr* rcc_parse_cxx_alias_qualified_member(void);
+Expr* rcc_parse_cxx_decltype_member(void);
+const char* rcc_parse_cxx_operator_member_name(void);
+Expr* rcc_parse_cxx_operator_call_expression(void);
+Expr* rcc_parse_cxx_operator_function_id(void);
 Stmt* rcc_parse_cxx_auto_local_declaration(void);
 Stmt* rcc_parse_cxx_class_local_declaration(Type* base_type,
                                             int storage, bool is_inline,
@@ -1749,6 +1788,11 @@ struct Decl {
             bool var_is_inline;     /* C++17 inline variable definition. */
             bool var_is_cxx_static_member_declaration;
                                       /* Class declaration is not a definition. */
+            /* Owning class for a published static data member.  Sema
+             * analyzes the member's initializer in the owner's scope;
+             * recovering the owner from the qualified name alone cannot
+             * distinguish explicit specializations of one template. */
+            struct CxxClass* var_cxx_owner_class;
             bool var_is_deprecated; /* C++17 deprecated variable declaration. */
             const char* var_deprecated_message;
             Expr* var_cleanup;       /* Validated C++ scope-exit expression. */

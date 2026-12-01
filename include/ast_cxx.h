@@ -124,6 +124,9 @@ struct CxxClass {
     bool is_module_reachable_private;
     bool is_struct;          /* struct vs class (default access) */
     bool is_union;           /* A union shares the class-member grammar. */
+    bool is_anonymous_aggregate; /* Anonymous struct/union member: its
+                                  * members are promoted to the enclosing
+                                  * class's scope. */
     bool has_definition;      /* The class body has been parsed. */
     bool is_final;           /* C++ final class cannot be used as a base. */
     bool is_deprecated;
@@ -562,6 +565,10 @@ bool rcc_parser_cxx_template_non_type_constant_value(
 bool rcc_parser_cxx_template_non_type_constant_value_as_type(
     Expr* expression, Type* target_type, int64_t* value_out);
 bool rcc_parser_cxx_expression_is_dependent(const Expr* expression);
+bool rcc_parser_cxx_expression_is_dependent_for_template(
+    const Expr* expression, const CxxTemplate* tmpl);
+Decl* rcc_parser_cxx_lookup_namespace_variable(const char* name);
+Type* rcc_parser_cxx_expression_type(Expr* expression);
 Type* rcc_parser_cxx_dependent_integer_expression_type(
     const Expr* expression);
 void rcc_parser_cxx_set_expression_template_context(Expr* expression);
@@ -848,6 +855,7 @@ Expr* rcc_parse_cxx_template_call(void);
 Expr* rcc_parse_cxx_concept_expression(void);
 Expr* rcc_parse_cxx_dependent_member(void);
 Expr* rcc_parse_cxx_qualified_template_member(void);
+Expr* rcc_parse_cxx_decltype_member(void);
 Stmt* rcc_parse_cxx_auto_local_declaration(void);
 Expr* rcc_parse_cxx_special_expression(void);
 /* Resolve a function-template overload set from a contextual function

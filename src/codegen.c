@@ -13478,8 +13478,7 @@ static void gen_cxx_initialize_member_initializers32(
               rcc_sema_cxx_trivially_copyable(field->type)))) {
             if (!initializer->constructor) {
                 Expr* copy_expression = NULL;
-                if (ast_cxx_is_aggregate(field->type) &&
-                    rcc_sema_cxx_trivially_copyable(field->type)) {
+                if (rcc_sema_cxx_trivially_copyable(field->type)) {
                     Type* value_type = initializer->value
                         ? (initializer->value->type
                                ? initializer->value->type
@@ -14052,8 +14051,7 @@ static void gen_cxx_initialize_object32_mode_impl(
                   rcc_sema_cxx_trivially_copyable(field->type)))) {
                 if (!initializer->constructor) {
                     Expr* copy_expression = NULL;
-                    if (ast_cxx_is_aggregate(field->type) &&
-                        rcc_sema_cxx_trivially_copyable(field->type)) {
+                    if (rcc_sema_cxx_trivially_copyable(field->type)) {
                         Type* value_type = initializer->value
                             ? (initializer->value->type
                                    ? initializer->value->type
