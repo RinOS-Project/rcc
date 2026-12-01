@@ -457,6 +457,22 @@ static void mangle_function_identifier(char* buf, size_t* pos,
     *pos += length;
 }
 
+static bool cxx_ast_is_standard_literal_suffix(const char* suffix) {
+    /* Keep in sync with the parser's standard literal suffix list:
+     * suffixes the standard library itself defines do not begin with
+     * '_' yet are valid literal-operator suffixes. */
+    static const char* const standard_suffixes[] = {
+        "s", "sv", "h", "min", "ms", "us", "ns", "d", "y", "i", "if", "il",
+    };
+    if (!suffix) return false;
+    for (size_t index = 0;
+         index < sizeof(standard_suffixes) / sizeof(standard_suffixes[0]);
+         ++index) {
+        if (strcmp(suffix, standard_suffixes[index]) == 0) return true;
+    }
+    return false;
+}
+
 /* Mangle a length-prefixed name or a standard C++ operator name. */
 static void mangle_name(char* buf, size_t* pos, const char* name) {
     const char* operator_code = cxx_operator_abi_code(name);
@@ -466,7 +482,9 @@ static void mangle_name(char* buf, size_t* pos, const char* name) {
                         sizeof(user_literal_prefix) - 1u) == 0) {
         const char* suffix = name + sizeof(user_literal_prefix) - 1u;
         size_t suffix_length = strlen(suffix);
-        if (suffix_length == 0u || *suffix != '_') {
+        if (suffix_length == 0u ||
+            (*suffix != '_' &&
+             !cxx_ast_is_standard_literal_suffix(suffix))) {
             rcc_fatal("C++ user-defined literal name is invalid");
         }
         if (*pos + suffix_length + 34u >= CXX_MANGLE_BUFFER_SIZE) {
@@ -6458,6 +6476,7 @@ CxxClass* cxx_class_alloc(const char* name, bool is_struct) {
     cls->name = name ? rcc_strdup(name) : NULL;
     cls->is_struct = is_struct;
     cls->is_union = false;
+    cls->is_anonymous_aggregate = false;
     cls->has_definition = false;
     cls->is_final = false;
     cls->is_deprecated = false;
@@ -6718,6 +6737,7 @@ void cxx_class_compute_layout(CxxClass* cls) {
                                 cls->has_field_initializer;
 
         /* Every non-static data member of a union begins at offset zero. */
+        CxxClass* anonymous_owner = NULL;
         for (TypeParam* member = cls->fields; member;
              member = member->next) {
             Type* type = member->type;
@@ -6729,6 +6749,54 @@ void cxx_class_compute_layout(CxxClass* cls) {
                 type->kind == TYPE_FUNC || type->kind == TYPE_VOID ||
                 type->is_reference) {
                 layout_complete = false;
+                continue;
+            }
+            if (type->cxx_class &&
+                type->cxx_class->is_anonymous_aggregate) {
+                anonymous_owner = type->cxx_class;
+            }
+            if (member->cxx_from_anonymous_aggregate) {
+                /* Promoted member of the anonymous aggregate laid out
+                 * just before it: its storage is inside that member
+                 * (at offset zero here), so emit it at its offset
+                 * within the aggregate without affecting the union's
+                 * size or alignment. */
+                TypeField* inner = NULL;
+                if (anonymous_owner && anonymous_owner->type) {
+                    for (TypeField* candidate =
+                             anonymous_owner->type->fields;
+                         candidate; candidate = candidate->next) {
+                        if (candidate->name && member->name &&
+                            strcmp(candidate->name, member->name) == 0) {
+                            inner = candidate;
+                            break;
+                        }
+                    }
+                }
+                if (!inner) {
+                    layout_complete = false;
+                    continue;
+                }
+                if (!member->name) continue;
+                field = ast_arena_alloc(sizeof(*field));
+                field->name = member->name;
+                field->type = type;
+                field->offset = inner->offset;
+                field->is_bitfield = inner->is_bitfield;
+                field->bit_width = inner->bit_width;
+                field->bit_offset = inner->bit_offset;
+                field->from_virtual_base = false;
+                field->virtual_base_owner = NULL;
+                field->virtual_base_member_offset = -1;
+                field->initializer = member->initializer;
+                field->is_deprecated = member->is_deprecated;
+                field->deprecated_message = member->deprecated_message;
+                field->cxx_no_unique_address = false;
+                field->cxx_access = member->cxx_access;
+                field->cxx_declaring_class = cls;
+                field->next = NULL;
+                *field_tail = field;
+                field_tail = &field->next;
                 continue;
             }
             align = cxx_class_member_alignment(cls, type->align);
@@ -6882,6 +6950,8 @@ void cxx_class_compute_layout(CxxClass* cls) {
     }
 
     /* Fields from fields list */
+    CxxClass* anonymous_owner = NULL;
+    int anonymous_anchor_offset = 0;
     for (TypeParam* f = cls->fields; f; f = f->next) {
         Type* type = f->type;
         int align;
@@ -6896,6 +6966,50 @@ void cxx_class_compute_layout(CxxClass* cls) {
         if (!type || !type_is_complete(type) || type->kind == TYPE_FUNC ||
             type->kind == TYPE_VOID) {
             layout_complete = false;
+            continue;
+        }
+        if (f->cxx_from_anonymous_aggregate) {
+            /* Promoted member of the anonymous aggregate laid out just
+             * before it: emit it at the anchor's offset plus its offset
+             * within the aggregate; it consumes no additional space. */
+            TypeField* inner = NULL;
+            if (anonymous_owner && anonymous_owner->type) {
+                for (TypeField* candidate = anonymous_owner->type->fields;
+                     candidate; candidate = candidate->next) {
+                    if (candidate->name && f->name &&
+                        strcmp(candidate->name, f->name) == 0) {
+                        inner = candidate;
+                        break;
+                    }
+                }
+            }
+            if (!inner) {
+                layout_complete = false;
+                continue;
+            }
+            if (f->name) {
+                field = ast_arena_alloc(sizeof(*field));
+                field->name = f->name;
+                field->type = type;
+                field->offset = anonymous_anchor_offset + inner->offset;
+                field->is_bitfield = inner->is_bitfield;
+                field->bit_width = inner->bit_width;
+                field->bit_offset = inner->bit_offset;
+                field->from_virtual_base = false;
+                field->virtual_base_owner = NULL;
+                field->virtual_base_member_offset = -1;
+                field->initializer = f->initializer;
+                field->is_deprecated = f->is_deprecated;
+                field->deprecated_message = f->deprecated_message;
+                field->c23_is_maybe_unused = false;
+                field->cxx_no_unique_address = false;
+                field->cxx_access = f->cxx_access;
+                field->cxx_declaring_class = cls;
+                field->next = NULL;
+                *field_tail = field;
+                field_tail = &field->next;
+            }
+            bitfield_active = false;
             continue;
         }
         if (type->cxx_nontrivial) nontrivial = true;
@@ -6997,6 +7111,11 @@ void cxx_class_compute_layout(CxxClass* cls) {
         field->next = NULL;
         *field_tail = field;
         field_tail = &field->next;
+        if (type->cxx_class &&
+            type->cxx_class->is_anonymous_aggregate) {
+            anonymous_owner = type->cxx_class;
+            anonymous_anchor_offset = offset;
+        }
         if (!use_no_unique_address) offset += size;
 
         if (align > max_align) max_align = align;
@@ -8542,6 +8661,14 @@ static int cxx_template_redeclaration_parameter_index(
     return type->cxx_template_param_index;
 }
 
+typedef struct CxxRequiresParameterScope CxxRequiresParameterScope;
+
+static bool cxx_template_redeclaration_expr_matches(
+    const Expr* left, const CxxTemplate* left_template,
+    const CxxRequiresParameterScope* left_requires_params,
+    const Expr* right, const CxxTemplate* right_template,
+    const CxxRequiresParameterScope* right_requires_params, int depth);
+
 static bool cxx_template_redeclaration_type_matches(
     Type* left, const CxxTemplate* left_template,
     Type* right, const CxxTemplate* right_template, int depth) {
@@ -8587,14 +8714,28 @@ static bool cxx_template_redeclaration_type_matches(
             ? &left_template->params[left_index] : NULL;
         const TemplateParam* right_parameter = right_index >= 0
             ? &right_template->params[right_index] : NULL;
+        /* A dependent class-template-id such as duration<Rep> is not
+         * itself a template parameter, so it has no parameter index.
+         * Two such types match when they name the same class template;
+         * their arguments are compared pairwise below. */
+        bool same_class_template_id =
+            left_index < 0 && right_index < 0 &&
+            left->cxx_template && left->cxx_template == right->cxx_template &&
+            (left->kind == TYPE_STRUCT || left->kind == TYPE_UNION) &&
+            left->cxx_template_arg_count > 0 &&
+            ((!left->tag && !right->tag) ||
+             (left->tag && right->tag &&
+              strcmp(left->tag, right->tag) == 0));
         if (!left->cxx_dependent || !right->cxx_dependent ||
-            left_index < 0 || right_index != left_index ||
-            !left_parameter || !right_parameter ||
-            left_parameter->kind != right_parameter->kind ||
-            (left_parameter->kind == TPARAM_TEMPLATE &&
-             !cxx_template_template_signature_matches(
-                 left_parameter->template_signature,
-                 right_parameter->template_signature)) ||
+            (left_index < 0 && !same_class_template_id) ||
+            (left_index >= 0 && right_index != left_index) ||
+            (!same_class_template_id &&
+             (!left_parameter || !right_parameter ||
+              left_parameter->kind != right_parameter->kind ||
+              (left_parameter->kind == TPARAM_TEMPLATE &&
+               !cxx_template_template_signature_matches(
+                   left_parameter->template_signature,
+                   right_parameter->template_signature)))) ||
             ((left->cxx_dependent_member_name ||
               right->cxx_dependent_member_name) &&
              (!left->cxx_dependent_member_name ||
@@ -8619,6 +8760,25 @@ static bool cxx_template_redeclaration_type_matches(
                     right->cxx_template_args[index], right_template,
                     depth + 1)) {
                 return false;
+            }
+            /* Non-type arguments are compared by their expressions:
+             * `enable_if<trait<T>::value>` and
+             * `enable_if<!trait<T>::value>` name different types even
+             * though their type-argument slots agree. */
+            {
+                Expr* left_value = left->cxx_template_value_args
+                    ? left->cxx_template_value_args[index] : NULL;
+                Expr* right_value = right->cxx_template_value_args
+                    ? right->cxx_template_value_args[index] : NULL;
+                if ((left_value == NULL) != (right_value == NULL)) {
+                    return false;
+                }
+                if (left_value && right_value &&
+                    !cxx_template_redeclaration_expr_matches(
+                        left_value, left_template, NULL,
+                        right_value, right_template, NULL, depth + 1)) {
+                    return false;
+                }
             }
         }
         return true;
@@ -10430,6 +10590,9 @@ static Expr* template_clone_expr(CxxTemplate* tmpl, Expr* expression,
 static Type* template_substitute_dependent_alias_template_type(
     CxxTemplate* tmpl, Type* type, Type** args, int arg_count,
     const int64_t* value_args, const bool* value_present);
+static Type* template_substitute_dependent_member_chain(
+    CxxTemplate* tmpl, Type* type, Type** args, int arg_count,
+    const int64_t* value_args, const bool* value_present);
 
 static int template_pending_pack_offset(const CxxTemplate* tmpl,
                                         int parameter_index) {
@@ -10484,6 +10647,154 @@ static Type* template_apply_pattern_qualifiers(const Type* pattern,
     return qualified;
 }
 
+/* Deep dependence test for a substituted type pattern: wrapper types
+ * (references, pointers) built around a dependent component do not always
+ * carry cxx_dependent themselves, so a class-template-id whose argument is
+ * e.g. `const U&` for an unsubstituted parameter U must still count as
+ * dependent and must not be instantiated yet. */
+static bool template_type_contains_dependent_component(const Type* type,
+                                                       unsigned depth) {
+    if (!type) return false;
+    if (type->cxx_dependent) return true;
+    if (depth >= 64u) return true;
+    if (type->kind == TYPE_PTR || type->kind == TYPE_ARRAY ||
+        type->kind == TYPE_VECTOR) {
+        if (template_type_contains_dependent_component(type->base,
+                                                       depth + 1u)) {
+            return true;
+        }
+    } else if (type->kind == TYPE_FUNC) {
+        if (template_type_contains_dependent_component(type->ret_type,
+                                                       depth + 1u)) {
+            return true;
+        }
+        for (TypeParam* parameter = type->params; parameter;
+             parameter = parameter->next) {
+            if (template_type_contains_dependent_component(
+                    parameter->type, depth + 1u)) {
+                return true;
+            }
+        }
+    }
+    for (int index = 0; index < type->cxx_template_arg_count; ++index) {
+        if (type->cxx_template_args &&
+            template_type_contains_dependent_component(
+                type->cxx_template_args[index], depth + 1u)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A pack-expansion pattern may name a parameter of a template declared
+ * INSIDE the template being substituted (for example a member function
+ * template's `Args...` in a member's return type).  Such a pack is not
+ * expandable at this level: it belongs to the inner scope and must stay
+ * dependent until that scope is itself substituted.  Detect that shape by
+ * finding a placeholder whose recorded declaring template is neither the
+ * substituted template nor one of its enclosing scopes. */
+static bool template_context_in_scope_chain(CxxTemplate* tmpl,
+                                            CxxTemplate* context) {
+    for (CxxTemplate* scope = tmpl; scope; scope = scope->enclosing_template) {
+        if (scope == context) return true;
+    }
+    return false;
+}
+
+static bool template_type_references_foreign_parameter(CxxTemplate* tmpl,
+                                                       Type* type,
+                                                       unsigned depth) {
+    if (!tmpl || !type || depth > 32u) return false;
+    if (type->cxx_template_param_index >= 0 &&
+        type->cxx_template_param_context &&
+        !template_context_in_scope_chain(
+            tmpl, type->cxx_template_param_context)) {
+        return true;
+    }
+    if (type->kind == TYPE_PTR || type->kind == TYPE_ARRAY ||
+        type->kind == TYPE_VECTOR) {
+        if (template_type_references_foreign_parameter(tmpl, type->base,
+                                                       depth + 1u)) {
+            return true;
+        }
+    } else if (type->kind == TYPE_FUNC) {
+        if (template_type_references_foreign_parameter(tmpl, type->ret_type,
+                                                       depth + 1u)) {
+            return true;
+        }
+        for (TypeParam* parameter = type->params; parameter;
+             parameter = parameter->next) {
+            if (template_type_references_foreign_parameter(
+                    tmpl, parameter->type, depth + 1u)) {
+                return true;
+            }
+        }
+    }
+    if (type->cxx_is_member_pointer && type->cxx_member_pointer_owner &&
+        template_type_references_foreign_parameter(
+            tmpl, type->cxx_member_pointer_owner, depth + 1u)) {
+        return true;
+    }
+    for (int index = 0; index < type->cxx_template_arg_count; ++index) {
+        if (type->cxx_template_args &&
+            template_type_references_foreign_parameter(
+                tmpl, type->cxx_template_args[index], depth + 1u)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool template_clone_class_matches_template(
+    CxxClass* class_scope, CxxTemplate* template_scope);
+static int template_clone_class_argument_count(CxxClass* class_scope);
+
+/* A type parameter of an ENCLOSING template scope (a class parameter
+ * referenced from a member template's pattern, say) has a global index
+ * beyond the local argument vector: the vector covers only the local
+ * template's own parameters.  Resolve such an argument from the active
+ * class instance that owns this template, walking the enclosing class
+ * chain in step with the enclosing template chain.  Offsets accumulate
+ * parameter counts, matching template_type_parameter_index. */
+static Type* template_enclosing_scope_type_argument(CxxTemplate* tmpl,
+                                                    int parameter_index) {
+    CxxClass* class_scope = tmpl ? tmpl->active_class_instance : NULL;
+    int offset = 0;
+    if (!tmpl || parameter_index < 0) return NULL;
+    for (CxxTemplate* scope = tmpl; scope;
+         scope = scope->enclosing_template) {
+        if (scope != tmpl) {
+            CxxClass* matching_class = NULL;
+            for (CxxClass* candidate = class_scope; candidate;
+                 candidate = candidate->enclosing_class) {
+                if (template_clone_class_matches_template(candidate,
+                                                          scope)) {
+                    matching_class = candidate;
+                    break;
+                }
+            }
+            if (!matching_class) return NULL;
+            class_scope = matching_class;
+            if (parameter_index >= offset &&
+                parameter_index - offset < scope->param_count) {
+                bool direct_match = matching_class->templ == scope;
+                Type** owner_args = direct_match
+                    ? matching_class->template_args
+                    : matching_class->template_identity_args;
+                int local_index = parameter_index - offset;
+                if (owner_args && local_index >= 0 &&
+                    local_index <
+                        template_clone_class_argument_count(matching_class)) {
+                    return owner_args[local_index];
+                }
+                return NULL;
+            }
+        }
+        offset += scope->param_count;
+    }
+    return NULL;
+}
+
 static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                                       Type** args, int arg_count,
                                       const int64_t* value_args,
@@ -10498,6 +10809,11 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
     if (!type) return NULL;
     if (type->cxx_dependent_decltype_expr) {
         replacement = rcc_parser_cxx_substitute_template_type(
+            tmpl, type, args, arg_count, value_args, value_present);
+        return template_apply_pattern_qualifiers(type, replacement);
+    }
+    if (type->cxx_dependent_member_chain) {
+        replacement = template_substitute_dependent_member_chain(
             tmpl, type, args, arg_count, value_args, value_present);
         return template_apply_pattern_qualifiers(type, replacement);
     }
@@ -10587,6 +10903,57 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                 tmpl, nested_type, args, arg_count, value_args,
                 value_present);
             return template_apply_pattern_qualifiers(type, replacement);
+        }
+        if (owner && !owner->cxx_dependent &&
+            owner->kind != TYPE_STRUCT && owner->kind != TYPE_UNION) {
+            /* A nested type name whose substituted owner is a
+             * concrete non-class type (for example `typename
+             * Iterator::difference_type` with Iterator = int*) can
+             * never resolve: this is a substitution failure.  Leaving
+             * an unresolved type behind made void_t detection select
+             * specializations whose conditions do not hold. */
+            rcc_error((SourceLoc){"<template>", 0, 0},
+                      "nested type '%s' cannot be named through a "
+                      "non-class type",
+                      type->cxx_dependent_member_name);
+            return type_int;
+        }
+        if (owner && owner->cxx_class) {
+            /* The owner is fully substituted, so a nested type that
+             * cannot be resolved here does not exist (or is not
+             * accessible): this is a substitution failure, the
+             * enable_if<false>::type case.  Report it like the parser
+             * engine's twin branch does and yield the error type;
+             * silently fabricating an unresolved type made SFINAE
+             * candidates with a failed nested type look viable.  In a
+             * suppressed (speculative) context the recorded error is
+             * what rejects the candidate. */
+            if (!alias_accessible) {
+                rcc_error((SourceLoc){"<template>", 0, 0},
+                          "dependent nested type '%s' is inaccessible "
+                          "in class '%s'",
+                          type->cxx_dependent_member_name,
+                          owner->cxx_class->name
+                              ? owner->cxx_class->name : "<unnamed>");
+            } else {
+                rcc_error((SourceLoc){"<template>", 0, 0},
+                          alias_ambiguous
+                              ? "nested type '%s' is ambiguous in "
+                                "class '%s'"
+                              : "class '%s' has no unique accessible "
+                                "nested type '%s'",
+                          alias_ambiguous
+                              ? type->cxx_dependent_member_name
+                              : (owner->cxx_class->name
+                                     ? owner->cxx_class->name
+                                     : "<unnamed>"),
+                          alias_ambiguous
+                              ? (owner->cxx_class->name
+                                     ? owner->cxx_class->name
+                                     : "<unnamed>")
+                              : type->cxx_dependent_member_name);
+            }
+            return type_int;
         }
         {
             Type* unresolved = ast_arena_alloc(sizeof(*unresolved));
@@ -10724,6 +11091,18 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                 value_present);
             return template_apply_pattern_qualifiers(type, replacement);
         }
+        if (!owner->cxx_dependent &&
+            owner->kind != TYPE_STRUCT && owner->kind != TYPE_UNION) {
+            /* Same failure as the template-id owner branch above:
+             * `typename T::type` with T substituted by a concrete
+             * non-class type is a substitution failure, not a
+             * still-dependent name. */
+            rcc_error((SourceLoc){"<template>", 0, 0},
+                      "nested type '%s' cannot be named through a "
+                      "non-class type",
+                      type->cxx_dependent_member_name);
+            return type_int;
+        }
         {
             Type* unresolved = ast_arena_alloc(sizeof(*unresolved));
             *unresolved = *type;
@@ -10733,6 +11112,34 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
         }
     }
     index = template_type_parameter_index(tmpl, type);
+    if (index >= arg_count && index >= 0) {
+        /* The parameter belongs to an enclosing template scope; the
+         * local argument vector does not cover it.  Take the argument
+         * from the active class instance instead. */
+        Type* enclosing_argument =
+            template_enclosing_scope_type_argument(tmpl, index);
+        if (enclosing_argument) {
+            replacement = enclosing_argument;
+            if (replacement != type && replacement->cxx_dependent &&
+                replacement->cxx_template_param_index < 0 &&
+                !replacement->cxx_dependent_member_name) {
+                Type* resolved = template_substitute_type(
+                    tmpl, replacement, args, arg_count, value_args,
+                    value_present);
+                if (resolved) replacement = resolved;
+            }
+            if ((type->is_const && !replacement->is_const) ||
+                (type->is_volatile && !replacement->is_volatile)) {
+                Type* qualified = ast_arena_alloc(sizeof(*qualified));
+                *qualified = *replacement;
+                qualified->is_const = qualified->is_const || type->is_const;
+                qualified->is_volatile = qualified->is_volatile ||
+                                         type->is_volatile;
+                replacement = qualified;
+            }
+            return replacement;
+        }
+    }
     if (index >= 0 && index < arg_count && args[index]) {
         replacement = args[index];
         if (replacement != type && replacement->cxx_dependent &&
@@ -11084,6 +11491,48 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                     ? template_pending_pack_offset(
                           tmpl, expansion_pack_index)
                     : 0;
+                if (!expansion_parameter && expansion_pack_index != -2 &&
+                    (template_type_references_foreign_parameter(
+                         tmpl, pattern_argument, 0) ||
+                     (pattern_value_expression &&
+                      pattern_value_expression->cxx_template_context &&
+                      !template_context_in_scope_chain(
+                          tmpl,
+                          pattern_value_expression->cxx_template_context)))) {
+                    /* The pattern expands a pack declared by an inner
+                     * template scope (such as a member function template
+                     * of the class being substituted), not a pack of this
+                     * template or an enclosing one.  It cannot be expanded
+                     * at this level: substitute the pattern's own outer
+                     * references and carry it as one still-dependent
+                     * pack-expansion argument. */
+                    if ((size_t)nested_count >= nested_capacity) {
+                        rcc_error((SourceLoc){"<template>", 0, 0},
+                                  "dependent class template expansion state "
+                                  "is too small");
+                        return NULL;
+                    }
+                    nested_arguments[nested_count] = template_substitute_type(
+                        tmpl, pattern_argument, args, arg_count,
+                        value_args, value_present);
+                    if (!nested_arguments[nested_count]) return NULL;
+                    if (pattern_value_expression) {
+                        nested_value_expressions[nested_count] =
+                            template_clone_expr(
+                                tmpl, pattern_value_expression, args,
+                                arg_count, value_args, value_present);
+                        if (!nested_value_expressions[nested_count]) {
+                            rcc_error((SourceLoc){"<template>", 0, 0},
+                                      "dependent non-type pack expansion is "
+                                      "missing its value pattern");
+                            return NULL;
+                        }
+                    }
+                    nested_pack_expansions[nested_count] = true;
+                    still_dependent = true;
+                    ++nested_count;
+                    continue;
+                }
                 if (pack_index < 0 || nested_index < pack_index || !parameter ||
                     (parameter->kind != TPARAM_TYPE &&
                      parameter->kind != TPARAM_NONTYPE &&
@@ -11438,7 +11887,8 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                         }
                     }
                     still_dependent = still_dependent ||
-                        nested_arguments[nested_count]->cxx_dependent;
+                        template_type_contains_dependent_component(
+                            nested_arguments[nested_count], 0u);
                     ++nested_count;
                 }
                 continue;
@@ -11514,13 +11964,38 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                     }
                 }
                 if (!value_resolved && tmpl &&
-                    tmpl->kind == TMPL_FUNCTION) {
+                    (tmpl->kind == TMPL_FUNCTION ||
+                     (substituted_expression &&
+                      rcc_parser_cxx_expression_is_dependent(
+                          substituted_expression)) ||
+                     rcc_parser_cxx_expression_is_dependent_for_template(
+                         value_expression, tmpl) ||
+                     (type->cxx_template &&
+                      rcc_parser_cxx_expression_is_dependent_for_template(
+                          value_expression, type->cxx_template)) ||
+                     (value_expression->cxx_template_context &&
+                      value_expression->cxx_template_context != tmpl &&
+                      value_expression->cxx_template_context->kind ==
+                          TMPL_CLASS &&
+                      value_expression->cxx_template_context
+                          ->templated_class))) {
                     /* A class-template non-type argument in a function
                      * template's parameter type is a substitution context.
                      * An unavailable, inaccessible, or non-constant member
                      * makes this candidate non-viable; retain the expression
                      * as dependent so overload resolution can discard it
-                     * without issuing a hard diagnostic. */
+                     * without issuing a hard diagnostic.  The same applies
+                     * when the value belongs to another class template's
+                     * context (for example `num` in ratio's own
+                     * `ratio<num, den>` alias target, substituted here
+                     * under an outer template): its value depends on that
+                     * template's instantiation, not on this context.  The
+                     * same applies when the original expression is
+                     * dependent under this very template (a recursive
+                     * trait's `gcd<B, A % B>` nested in its own member
+                     * initializer): the substituted form may be a
+                     * non-constant expression (2 % 0) that only an
+                     * unselected branch would ever instantiate. */
                     nested_value_expressions[nested_count] =
                         substituted_expression ? substituted_expression
                                                : value_expression;
@@ -11539,7 +12014,8 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                     nested_value_present[nested_count] = true;
                 }
                 still_dependent = still_dependent ||
-                    non_type_argument_type->cxx_dependent;
+                    template_type_contains_dependent_component(
+                        non_type_argument_type, 0u);
             } else {
                 if (!parameter) {
                     rcc_error((SourceLoc){"<template>", 0, 0},
@@ -11552,7 +12028,8 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                     arg_count, value_args, value_present);
                 if (!nested_arguments[nested_count]) return NULL;
                 still_dependent = still_dependent ||
-                    nested_arguments[nested_count]->cxx_dependent;
+                    template_type_contains_dependent_component(
+                        nested_arguments[nested_count], 0u);
             }
             ++nested_count;
         }
@@ -11759,6 +12236,11 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
     if (type->kind == TYPE_PTR || type->kind == TYPE_ARRAY) {
         base = template_substitute_type(
             tmpl, type->base, args, arg_count, value_args, value_present);
+        if (!base && type->base) {
+            /* Pointee substitution failed; do not fabricate a
+             * pointer/reference/array type with a NULL base. */
+            return NULL;
+        }
         member_pointer_owner = type->cxx_is_member_pointer
             ? template_substitute_type(
                   tmpl, type->cxx_member_pointer_owner, args, arg_count,
@@ -11865,6 +12347,187 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
         }
     }
     return type;
+}
+
+static CxxNestedClassTemplate* cxx_find_nested_class_template_deep(
+    CxxClass* cls, const char* name, unsigned depth) {
+    CxxNestedClassTemplate* entry;
+    if (!cls || !name || depth > 16u) return NULL;
+    entry = cxx_class_find_nested_template(cls, name);
+    if (entry) return entry;
+    for (int index = 0; index < cls->base_count; ++index) {
+        CxxClass* base = cls->bases[index].base;
+        if (base && base != cls) {
+            entry = cxx_find_nested_class_template_deep(base, name,
+                                                        depth + 1u);
+            if (entry) return entry;
+        }
+    }
+    return NULL;
+}
+
+/* Instantiate a nested class template named by a dependent type-id
+ * (`Owner::template name<...>` where the recorded arguments are still in
+ * pattern form).  Returns NULL when a recorded non-type argument makes
+ * the instantiation unsupported here, or instantiation itself fails. */
+static Type* cxx_instantiate_dependent_nested_class_template(
+    CxxTemplate* tmpl, CxxClass* owner_class,
+    CxxNestedClassTemplate* nested_entry, Type** recorded_args,
+    Expr** recorded_value_args, int recorded_count, Type** args,
+    int arg_count, const int64_t* value_args, const bool* value_present,
+    SourceLoc loc) {
+    Type** substituted_args = NULL;
+    CxxClass* instance;
+    if (!nested_entry || !nested_entry->declaration) return NULL;
+    if (recorded_count > 0) {
+        substituted_args = ast_arena_alloc(
+            sizeof(*substituted_args) * (size_t)recorded_count);
+        for (int index = 0; index < recorded_count; ++index) {
+            if (recorded_value_args && recorded_value_args[index]) {
+                return NULL;
+            }
+            substituted_args[index] = template_substitute_type(
+                tmpl, recorded_args ? recorded_args[index] : NULL,
+                args, arg_count, value_args, value_present);
+            if (!substituted_args[index]) return NULL;
+        }
+    }
+    instance = rcc_cxx_instantiate_class_template_for_owner(
+        nested_entry->declaration, substituted_args, NULL, NULL,
+        recorded_count, owner_class, loc);
+    return instance ? instance->type : NULL;
+}
+
+static CxxClass* cxx_dependent_member_access_context(
+    CxxTemplate* tmpl, CxxClass* owner_class) {
+    CxxClass* access_context = tmpl ? tmpl->active_class_instance : NULL;
+    if (!access_context && tmpl && tmpl->kind == TMPL_FUNCTION &&
+        tmpl->func_def && tmpl->func_def->func_method_owner) {
+        access_context = tmpl->func_def->func_method_owner->cxx_class;
+    }
+    if (!access_context && tmpl) access_context = tmpl->templated_class;
+    (void)owner_class;
+    return access_context;
+}
+
+/* Substitute a member-of-dependent-template-id chain such as
+ * `Alloc::template rebind<T>::other`: substitute the owner type-id
+ * first, then resolve the trailing member in the resulting class. */
+static Type* template_substitute_dependent_member_chain(
+    CxxTemplate* tmpl, Type* type, Type** args, int arg_count,
+    const int64_t* value_args, const bool* value_present) {
+    SourceLoc loc = {"<dependent-member-chain>", 0, 0};
+    Type* owner;
+    CxxClass* owner_class;
+    CxxClass* access_context;
+    if (!type || !type->cxx_dependent_alias_owner) return type;
+    owner = template_substitute_type(
+        tmpl, type->cxx_dependent_alias_owner, args, arg_count,
+        value_args, value_present);
+    if (!owner) return NULL;
+    if (owner->cxx_dependent) {
+        Type* unresolved = ast_arena_alloc(sizeof(*unresolved));
+        *unresolved = *type;
+        unresolved->cxx_dependent_alias_owner = owner;
+        return unresolved;
+    }
+    owner_class = owner->cxx_class;
+    if (!owner_class) {
+        rcc_error(loc,
+                  "dependent member type '%s' requires a class owner "
+                  "after substitution",
+                  type->cxx_dependent_member_name
+                      ? type->cxx_dependent_member_name : "<unnamed>");
+        return type_int;
+    }
+    access_context = cxx_dependent_member_access_context(tmpl, owner_class);
+    if (type->cxx_template_arg_count > 0) {
+        /* The trailing member is itself a template-id. */
+        CxxNestedClassTemplate* nested_entry =
+            cxx_find_nested_class_template_deep(
+                owner_class, type->cxx_dependent_member_name, 0u);
+        Type* instance;
+        if (!nested_entry || !nested_entry->declaration) {
+            rcc_error(loc,
+                      "class '%s' has no nested class template '%s'",
+                      owner_class->name ? owner_class->name : "<unnamed>",
+                      type->cxx_dependent_member_name
+                          ? type->cxx_dependent_member_name : "<unnamed>");
+            return type_int;
+        }
+        if (nested_entry->access != ACCESS_PUBLIC &&
+            access_context != owner_class) {
+            rcc_error(loc,
+                      "nested class template '%s' is inaccessible in "
+                      "class '%s'",
+                      type->cxx_dependent_member_name
+                          ? type->cxx_dependent_member_name : "<unnamed>",
+                      owner_class->name ? owner_class->name : "<unnamed>");
+            return type_int;
+        }
+        instance = cxx_instantiate_dependent_nested_class_template(
+            tmpl, owner_class, nested_entry, type->cxx_template_args,
+            type->cxx_template_value_args, type->cxx_template_arg_count,
+            args, arg_count, value_args, value_present, loc);
+        if (!instance) {
+            rcc_error(loc,
+                      "dependent nested class template '%s' could not "
+                      "be instantiated",
+                      type->cxx_dependent_member_name
+                          ? type->cxx_dependent_member_name : "<unnamed>");
+            return type_int;
+        }
+        return instance;
+    }
+    {
+        Type* nested_type = NULL;
+        bool alias_ambiguous = false;
+        bool alias_accessible = false;
+        bool resolved = cxx_class_resolve_nested_type_path(
+            owner_class, type->cxx_dependent_member_name, access_context,
+            &nested_type, &alias_ambiguous, &alias_accessible);
+        if (resolved && nested_type) {
+            return template_substitute_type(
+                tmpl, nested_type, args, arg_count, value_args,
+                value_present);
+        }
+        /* The owner is fully substituted at this point (a dependent
+         * owner returned earlier), so a member that cannot be resolved
+         * here does not exist: this is a substitution failure, the
+         * enable_if<false>::type case.  Keeping an unresolved chain
+         * behind made SFINAE candidates with a failed nested type look
+         * viable, because the overload layer's dependent-nested-type
+         * scan does not recognize the chain shape.  Report it like the
+         * dependent-member branch does; in a suppressed (speculative)
+         * context the recorded error is what rejects the candidate. */
+        if (!alias_accessible) {
+            rcc_error(loc,
+                      "dependent nested type '%s' is inaccessible in "
+                      "class '%s'",
+                      type->cxx_dependent_member_name
+                          ? type->cxx_dependent_member_name : "<unnamed>",
+                      owner_class->name ? owner_class->name : "<unnamed>");
+        } else {
+            rcc_error(loc,
+                      alias_ambiguous
+                          ? "nested type '%s' is ambiguous in class '%s'"
+                          : "class '%s' has no unique accessible nested "
+                            "type '%s'",
+                      alias_ambiguous
+                          ? (type->cxx_dependent_member_name
+                                 ? type->cxx_dependent_member_name
+                                 : "<unnamed>")
+                          : (owner_class->name ? owner_class->name
+                                               : "<unnamed>"),
+                      alias_ambiguous
+                          ? (owner_class->name ? owner_class->name
+                                               : "<unnamed>")
+                          : (type->cxx_dependent_member_name
+                                 ? type->cxx_dependent_member_name
+                                 : "<unnamed>"));
+        }
+        return type_int;
+    }
 }
 
 static Type* template_substitute_dependent_alias_template_type(
@@ -11979,6 +12642,36 @@ static Type* template_substitute_dependent_alias_template_type(
     alias_entry = cxx_class_find_inherited_alias_template(
         owner_class, type->cxx_dependent_member_name, access_context,
         &declaring_class, &ambiguous, &accessible);
+    if (!alias_entry && !ambiguous) {
+        /* The dependent spelling `Owner::template name<...>` does not
+         * reveal whether name is an alias template or a nested class
+         * template (libcxx's allocator::rebind is the latter).  Fall
+         * back to instantiating the nested class template. */
+        CxxNestedClassTemplate* nested_entry =
+            cxx_find_nested_class_template_deep(
+                owner_class, type->cxx_dependent_member_name, 0u);
+        if (nested_entry && nested_entry->declaration) {
+            Type* instance;
+            if (nested_entry->access != ACCESS_PUBLIC &&
+                access_context != owner_class) {
+                rcc_error(loc,
+                          "nested class template '%s' is inaccessible "
+                          "in class '%s'",
+                          type->cxx_dependent_member_name
+                              ? type->cxx_dependent_member_name
+                              : "<unnamed>",
+                          owner_class->name ? owner_class->name
+                                            : "<unnamed>");
+                return type_int;
+            }
+            instance = cxx_instantiate_dependent_nested_class_template(
+                tmpl, owner_class, nested_entry, type->cxx_template_args,
+                type->cxx_template_value_args,
+                type->cxx_template_arg_count, args, arg_count, value_args,
+                value_present, loc);
+            if (instance) return instance;
+        }
+    }
     if (!alias_entry || !alias_entry->declaration || ambiguous) {
         rcc_error(loc,
                   ambiguous
@@ -13416,6 +14109,26 @@ static ExprList* template_clone_expr_list(CxxTemplate* tmpl, ExprList* list,
             }
             DeclList* pack_parameters = template_pack_parameter_list(tmpl);
             if (!tmpl || !pack_parameters) {
+                if (tmpl &&
+                    !template_expression_references_pack(
+                        tmpl, list->expr->cxx_pack_expansion_pattern
+                            ? list->expr->cxx_pack_expansion_pattern
+                            : list->expr)) {
+                    /* The pack belongs to a nested template (e.g. a
+                     * member function template of a class template)
+                     * whose specialization is not part of this clone:
+                     * clone the expansion verbatim and let that
+                     * template's own clone expand it. */
+                    ExprList* copy = ast_arena_alloc(sizeof(*copy));
+                    *copy = *list;
+                    copy->expr = template_clone_expr(
+                        tmpl, list->expr, args, arg_count, value_args,
+                        value_present);
+                    copy->next = NULL;
+                    *tail = copy;
+                    tail = &copy->next;
+                    continue;
+                }
                 rcc_error(list->expr->loc,
                           "C++ pack expansion requires a function-template specialization");
                 continue;
@@ -13468,8 +14181,20 @@ static ExprList* template_clone_expr_list(CxxTemplate* tmpl, ExprList* list,
                 ? template_pending_pack_length(tmpl, pack_parameter_index)
                 : tmpl->pending_pack_count;
             if (pack_length < 0) {
-                rcc_error(list->expr->loc,
-                          "C++ pack expansion requires a function-template pack specialization");
+                /* The pack length is known only once the owning
+                 * template is specialized.  A clone of the template
+                 * definition itself (e.g. a member function template
+                 * cloned together with its enclosing class template)
+                 * keeps the expansion verbatim for the later
+                 * specialization clone. */
+                ExprList* copy = ast_arena_alloc(sizeof(*copy));
+                *copy = *list;
+                copy->expr = template_clone_expr(
+                    tmpl, list->expr, args, arg_count, value_args,
+                    value_present);
+                copy->next = NULL;
+                *tail = copy;
+                tail = &copy->next;
                 continue;
             }
             for (int index = 0; index < pack_length; ++index) {
@@ -14245,6 +14970,8 @@ static CxxTypeTraitArgument* template_clone_cxx_type_trait_arguments(
     return result;
 }
 
+static int template_clone_variable_instance_depth;
+
 static Expr* template_clone_expr(CxxTemplate* tmpl, Expr* expression,
                                  Type** args, int arg_count,
                                  const int64_t* value_args,
@@ -14913,6 +15640,41 @@ static Expr* template_clone_expr(CxxTemplate* tmpl, Expr* expression,
         tmpl, expression->type, args, arg_count, value_args, value_present);
     copy->cxx_move_assignment = NULL;
     copy->cxx_close_call = NULL;
+    if (expression->kind == EXPR_IDENT && expression->ident_decl &&
+        tmpl && template_clone_variable_instance_depth < 32) {
+        /* A variable-template specialization recorded at pattern level
+         * (the synthetic __rcc_variable_template_<n>_<name> declaration)
+         * shares its initializer with every use.  When that initializer
+         * is still dependent on the template being substituted, the
+         * cloned reference must carry a substituted copy of the
+         * declaration, or constant evaluation of the clone reads the
+         * pattern initializer with the pattern arguments (for example
+         * `is_same_v<It, It>` inside a constructor constraint, whose
+         * value is `is_same<It, It>::value`). */
+        Decl* declaration = expression->ident_decl;
+        if (declaration->kind == DECL_VAR && declaration->var_init &&
+            declaration->name &&
+            strncmp(declaration->name, "__rcc_variable_template_",
+                    strlen("__rcc_variable_template_")) == 0 &&
+            rcc_parser_cxx_expression_is_dependent_for_template(
+                declaration->var_init, tmpl)) {
+            Expr* substituted_init;
+            ++template_clone_variable_instance_depth;
+            substituted_init = template_clone_expr(
+                tmpl, declaration->var_init, args, arg_count, value_args,
+                value_present);
+            --template_clone_variable_instance_depth;
+            if (substituted_init &&
+                substituted_init != declaration->var_init) {
+                Decl* substituted_decl =
+                    ast_arena_alloc(sizeof(*substituted_decl));
+                *substituted_decl = *declaration;
+                substituted_decl->var_init = substituted_init;
+                substituted_decl->var_is_being_constant_evaluated = false;
+                copy->ident_decl = substituted_decl;
+            }
+        }
+    }
     switch (expression->kind) {
         case EXPR_CXX_TYPE_TRAIT: {
             int64_t trait_value;
@@ -16131,6 +16893,18 @@ void* cxx_template_instantiate_with_values(CxxTemplate* tmpl, Type** args,
      * the cloned declaration rebinds identifiers to the cloned parameters. */
     if (tmpl->kind == TMPL_FUNCTION && tmpl->func_def) {
         Decl* definition = tmpl->func_def;
+        /* An instantiation whose substitution emitted an error (for
+         * example a failed dependent nested type, the enable_if<false>
+         * case) must not be cached: a later speculative probe whose
+         * caller restores the suppressed-error count after checking it
+         * would otherwise leave the failed instance behind, and a
+         * subsequent overload-resolution pass would reuse it without
+         * re-running the substitution, so no error is recorded there
+         * and the SFINAE-disabled candidate looks viable.  The instance
+         * is still returned to the current caller; only the cache
+         * insertion at the end of this branch is skipped. */
+        int instantiation_errors_before = g_error_count;
+        int instantiation_suppressed_before = g_suppressed_error_count;
         DeclList* parameters = NULL;
         TypeParam* type_parameters = NULL;
         TypeParam** type_tail = &type_parameters;
@@ -16688,7 +17462,10 @@ void* cxx_template_instantiate_with_values(CxxTemplate* tmpl, Type** args,
         }
         tmpl->instances[tmpl->instance_count].arg_count = arg_count;
         tmpl->instances[tmpl->instance_count].instantiated = instance;
-        ++tmpl->instance_count;
+        if (g_error_count == instantiation_errors_before &&
+            g_suppressed_error_count == instantiation_suppressed_before) {
+            ++tmpl->instance_count;
+        }
         return instance;
     }
 
@@ -18038,6 +18815,7 @@ void cxx_class_add_field_initializer(CxxClass* cls, const char* name,
     field->is_deprecated = is_deprecated;
     field->deprecated_message = deprecated_message;
     field->cxx_no_unique_address = no_unique_address;
+    field->cxx_from_anonymous_aggregate = false;
     field->cxx_access = (unsigned char)access;
     field->next = NULL;
 

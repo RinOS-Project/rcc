@@ -65,6 +65,13 @@ extern Expr* rcc_parse_cxx_template_call(void) RCC_OPTIONAL_CXX;
 extern Expr* rcc_parse_cxx_concept_expression(void) RCC_OPTIONAL_CXX;
 extern Expr* rcc_parse_cxx_dependent_member(void) RCC_OPTIONAL_CXX;
 extern Expr* rcc_parse_cxx_qualified_template_member(void) RCC_OPTIONAL_CXX;
+extern Expr* rcc_parse_cxx_alias_qualified_member(void) RCC_OPTIONAL_CXX;
+extern Expr* rcc_parse_cxx_decltype_member(void) RCC_OPTIONAL_CXX;
+extern const char* rcc_parse_cxx_operator_member_name(void) RCC_OPTIONAL_CXX;
+extern Type* rcc_parser_cxx_template_parameter_type(const char* name)
+    RCC_OPTIONAL_CXX;
+extern Expr* rcc_parse_cxx_operator_call_expression(void) RCC_OPTIONAL_CXX;
+extern Expr* rcc_parse_cxx_operator_function_id(void) RCC_OPTIONAL_CXX;
 extern Expr* rcc_parse_cxx_member_pointer_address(void) RCC_OPTIONAL_CXX;
 extern Stmt* rcc_parse_cxx_auto_local_declaration(void) RCC_OPTIONAL_CXX;
 extern Stmt* rcc_parse_cxx_class_local_declaration(
@@ -137,6 +144,8 @@ extern void rcc_parser_cxx_validate_function_signature_access(
 extern void rcc_parser_cxx_restore_function_signature_access(
     void* saved_context) RCC_OPTIONAL_CXX;
 extern void rcc_parser_cxx_add_value_binding(const char* name, Type* type)
+    RCC_OPTIONAL_CXX;
+extern void rcc_parser_cxx_add_local_value_binding(Decl* declaration)
     RCC_OPTIONAL_CXX;
 extern void* rcc_parser_cxx_using_scope_mark(void) RCC_OPTIONAL_CXX;
 extern void rcc_parser_cxx_using_scope_restore(void* mark) RCC_OPTIONAL_CXX;
@@ -213,6 +222,7 @@ static bool parser_module_imported_record;
 static const char* parser_ambiguous_type_name;
 static int parser_cxx_standard = 20;
 static bool parser_cxx_template_default_mode;
+static bool parser_cxx_constraint_clause;
 static int parser_cxx_template_default_depth;
 static int parser_cxx_template_default_paren_base[64];
 static int parser_cxx_template_paren_depth;
@@ -288,6 +298,10 @@ bool rcc_parser_cxx_standard_at_least(int standard) {
     return parser_cxx_mode && parser_cxx_standard >= standard;
 }
 
+const char* rcc_parser_current_function_name(void) {
+    return parser_function_name;
+}
+
 void rcc_parser_function_scope_push(const char* name) {
     if (parser_function_scope_depth >=
         (int)(sizeof(parser_function_name_stack) /
@@ -331,6 +345,12 @@ bool rcc_parser_in_function_scope(void) {
     return parser_function_scope_depth > 0;
 }
 
+bool rcc_parser_set_cxx_constraint_clause(bool enabled) {
+    bool previous = parser_cxx_constraint_clause;
+    parser_cxx_constraint_clause = enabled;
+    return previous;
+}
+
 void rcc_parser_set_cxx_template_default_mode(bool enabled) {
     if (enabled) {
         if (parser_cxx_template_default_depth >=
@@ -354,6 +374,25 @@ void rcc_parser_set_cxx_template_default_mode(bool enabled) {
     }
     parser_cxx_template_default_mode =
         parser_cxx_template_default_depth > 0;
+}
+
+/* Some C++ constructs in parser_cxx.c consume a parenthesized expression
+ * directly instead of going through parse_primary's '(' case (currently
+ * decltype).  Such a parenthesis pair must count toward the template
+ * argument boundary tracking exactly like an expression parenthesis:
+ * without it, a `>` or `>>` inside the parentheses is mistaken for the end
+ * of an enclosing non-type template argument. */
+void rcc_parser_cxx_template_paren_enter(void) {
+    if (parser_cxx_template_default_mode) {
+        ++parser_cxx_template_paren_depth;
+    }
+}
+
+void rcc_parser_cxx_template_paren_leave(void) {
+    if (parser_cxx_template_default_mode &&
+        parser_cxx_template_paren_depth > 0) {
+        --parser_cxx_template_paren_depth;
+    }
 }
 
 static bool parser_cxx_template_default_at_argument_boundary(void) {
@@ -1561,6 +1600,22 @@ static bool parser_overflow_p_argument_has_side_effect(
     return true;
 }
 
+/* A variable usable in an integer constant expression: a constexpr
+ * variable, or a const integral/enum variable whose initializer the
+ * evaluator itself validates by recursion. */
+static bool eval_decl_is_usable_constant(Decl* declaration) {
+    Type* type;
+    if (!declaration || declaration->kind != DECL_VAR ||
+        !declaration->var_init ||
+        declaration->var_is_being_constant_evaluated) {
+        return false;
+    }
+    if (declaration->var_is_constexpr) return true;
+    type = declaration->type;
+    return type && type->is_const &&
+           (type_is_integer(type) || type->kind == TYPE_ENUM);
+}
+
 static bool eval_integer_constant_typed(Expr* expr,
                                         IntegerConstantValue* value) {
     IntegerConstantValue left;
@@ -1635,13 +1690,13 @@ static bool eval_integer_constant_typed(Expr* expr,
             value->bits = expr_char_code_unit(expr);
             value->type = expr->type ? expr->type : type_int;
             return true;
-        case EXPR_IDENT:
-            if (expr->ident_decl &&
-                expr->ident_decl->kind == DECL_VAR &&
-                expr->ident_decl->var_is_constexpr &&
-                expr->ident_decl->var_init &&
-                !expr->ident_decl->var_is_being_constant_evaluated) {
-                Decl* declaration = expr->ident_decl;
+        case EXPR_IDENT: {
+            Decl* declaration = expr->ident_decl;
+            if (!declaration && parser_cxx_mode && expr->ident_name) {
+                declaration = rcc_parser_cxx_lookup_namespace_variable(
+                    expr->ident_name);
+            }
+            if (eval_decl_is_usable_constant(declaration)) {
                 bool evaluated;
                 declaration->var_is_being_constant_evaluated = true;
                 evaluated = eval_integer_constant_typed(
@@ -1650,36 +1705,62 @@ static bool eval_integer_constant_typed(Expr* expr,
                 return evaluated;
             }
             return false;
+        }
         case EXPR_MEMBER:
             if (expr->member_base && expr->member_base->type &&
                 expr->member_base->type->cxx_class && expr->member_name) {
-                for (struct CxxMember* member =
-                         expr->member_base->type->cxx_class->members;
-                     member; member = member->next) {
-                    Decl* declaration = member->decl;
-                    const char* declared_name =
-                        declaration ? declaration->name : NULL;
-                    const char* separator = declared_name
-                        ? strrchr(declared_name, ':') : NULL;
-                    if (separator && separator > declared_name &&
-                        separator[-1] == ':') {
-                        declared_name = separator + 1;
+                /* A trait's static member is commonly inherited from a
+                 * base such as integral_constant<bool, true>: search the
+                 * class itself first, then its bases in order. */
+                CxxClass* search_classes[16];
+                int search_count = 0;
+                int search_index = 0;
+                search_classes[search_count++] =
+                    expr->member_base->type->cxx_class;
+                while (search_index < search_count) {
+                    CxxClass* current = search_classes[search_index++];
+                    for (struct CxxMember* member = current->members;
+                         member; member = member->next) {
+                        Decl* declaration = member->decl;
+                        const char* declared_name =
+                            declaration ? declaration->name : NULL;
+                        const char* separator = declared_name
+                            ? strrchr(declared_name, ':') : NULL;
+                        if (separator && separator > declared_name &&
+                            separator[-1] == ':') {
+                            declared_name = separator + 1;
+                        }
+                        if (!member->is_static || !declaration ||
+                            declaration->kind != DECL_VAR ||
+                            !declared_name ||
+                            strcmp(declared_name, expr->member_name) != 0 ||
+                            !eval_decl_is_usable_constant(declaration)) {
+                            continue;
+                        }
+                        bool evaluated;
+                        declaration->var_is_being_constant_evaluated = true;
+                        evaluated = eval_integer_constant_typed(
+                            declaration->var_init, value);
+                        declaration->var_is_being_constant_evaluated = false;
+                        return evaluated;
                     }
-                    if (!member->is_static || !declaration ||
-                        declaration->kind != DECL_VAR ||
-                        !declared_name ||
-                        strcmp(declared_name, expr->member_name) != 0 ||
-                        !declaration->var_is_constexpr ||
-                        !declaration->var_init ||
-                        declaration->var_is_being_constant_evaluated) {
-                        continue;
+                    for (int base_index = 0;
+                         base_index < current->base_count; ++base_index) {
+                        CxxClass* base = current->bases[base_index].base;
+                        bool already = false;
+                        if (!base) continue;
+                        for (int seen = 0; seen < search_count; ++seen) {
+                            if (search_classes[seen] == base) {
+                                already = true;
+                                break;
+                            }
+                        }
+                        if (!already &&
+                            search_count < (int)(sizeof(search_classes) /
+                                                 sizeof(search_classes[0]))) {
+                            search_classes[search_count++] = base;
+                        }
                     }
-                    bool evaluated;
-                    declaration->var_is_being_constant_evaluated = true;
-                    evaluated = eval_integer_constant_typed(
-                        declaration->var_init, value);
-                    declaration->var_is_being_constant_evaluated = false;
-                    return evaluated;
                 }
             }
             return false;
@@ -1734,6 +1815,14 @@ static bool eval_integer_constant_typed(Expr* expr,
             if (!measured && expr->unary_operand) {
                 measured = expr->unary_operand->type;
             }
+            if ((!measured || measured->size <= 0) && parser_cxx_mode &&
+                expr->unary_operand) {
+                /* A member expression's type is not recorded at parse
+                 * time; compute it with the C++ expression typer so a
+                 * bound like sizeof(query.name) still folds. */
+                measured = rcc_parser_cxx_expression_type(
+                    expr->unary_operand);
+            }
             measured = type_remove_reference(measured);
             if (!measured || measured->size <= 0) return false;
             value->bits = (uint64_t)measured->size;
@@ -1742,6 +1831,11 @@ static bool eval_integer_constant_typed(Expr* expr,
         }
         case EXPR_ALIGNOF: {
             Type* measured = type_remove_reference(expr->sizeof_type);
+            if ((!measured || measured->align <= 0) && parser_cxx_mode &&
+                expr->unary_operand) {
+                measured = type_remove_reference(
+                    rcc_parser_cxx_expression_type(expr->unary_operand));
+            }
             if (!measured || measured->align <= 0) {
                 return false;
             }
@@ -2544,6 +2638,31 @@ static TypeField* parser_find_field(Type* aggregate, const char* name) {
     return NULL;
 }
 
+static Type* parser_lookup_type_name_in_namespace(
+    const char* type_name, const char* qualified_namespace) {
+    for (ParserTypeName* entry = parser_type_names; entry;
+         entry = entry->next) {
+        bool namespace_matches = false;
+        if (!rcc_parser_module_entity_lookup_visible(
+                entry->is_module_reachable_private) ||
+            entry->scope != parser_tag_root_scope ||
+            !entry->name || strcmp(entry->name, type_name) != 0) {
+            continue;
+        }
+        if (!qualified_namespace || !*qualified_namespace) {
+            namespace_matches = !entry->cxx_namespace ||
+                !*entry->cxx_namespace;
+        } else if (entry->cxx_namespace &&
+                   rcc_parser_cxx_type_namespace_matches_qualified_name) {
+            namespace_matches =
+                rcc_parser_cxx_type_namespace_matches_qualified_name(
+                    entry->cxx_namespace, qualified_namespace);
+        }
+        if (namespace_matches) return entry->type;
+    }
+    return NULL;
+}
+
 Type* rcc_parser_lookup_type(const char* name) {
     Type* type = parser_lookup_type(name);
     ParserTagName* tag;
@@ -2593,28 +2712,54 @@ Type* rcc_parser_lookup_type(const char* name) {
             const char* type_name = final_separator + 1;
             char namespace_name[512];
             if (namespace_length < sizeof(namespace_name)) {
+                Type* found;
                 memcpy(namespace_name, qualified_name, namespace_length);
                 namespace_name[namespace_length] = '\0';
-                for (ParserTypeName* entry = parser_type_names; entry;
-                     entry = entry->next) {
-                    bool namespace_matches = false;
-                    if (!rcc_parser_module_entity_lookup_visible(
-                            entry->is_module_reachable_private) ||
-                        entry->scope != parser_tag_root_scope ||
-                        !entry->name ||
-                        strcmp(entry->name, type_name) != 0) {
-                        continue;
+                found = parser_lookup_type_name_in_namespace(
+                    type_name, namespace_name);
+                if (found) return found;
+                if (namespace_length > 0u && parser_cxx_mode &&
+                    !(name[0] == ':' && name[1] == ':') &&
+                    rcc_parser_cxx_current_namespace_identity) {
+                    /* A relative qualified name is resolved against each
+                     * enclosing namespace in turn, innermost first:
+                     * `detail::comparison_value` inside namespace std
+                     * denotes std::detail::comparison_value. */
+                    const char* current =
+                        rcc_parser_cxx_current_namespace_identity();
+                    if (current && *current && strlen(current) < 512u) {
+                        char prefix[512];
+                        size_t prefix_length = strlen(current);
+                        memcpy(prefix, current, prefix_length + 1u);
+                        while (prefix_length > 0u) {
+                            char combined[512];
+                            int written = snprintf(
+                                combined, sizeof(combined), "%.*s::%s",
+                                (int)prefix_length, prefix, namespace_name);
+                            if (written >= 0 &&
+                                (size_t)written < sizeof(combined)) {
+                                found =
+                                    parser_lookup_type_name_in_namespace(
+                                        type_name, combined);
+                                if (found) return found;
+                            }
+                            {
+                                char* separator = NULL;
+                                char* scan = prefix;
+                                while ((scan = strstr(scan, "::")) != NULL) {
+                                    if ((size_t)(scan - prefix) <
+                                        prefix_length) {
+                                        separator = scan;
+                                    }
+                                    scan += 2;
+                                }
+                                if (!separator) break;
+                                prefix_length =
+                                    (size_t)(separator - prefix);
+                                prefix[prefix_length] = '\0';
+                            }
+                        }
                     }
-                    if (namespace_length == 0u) {
-                        namespace_matches = !entry->cxx_namespace ||
-                            !*entry->cxx_namespace;
-                    } else if (entry->cxx_namespace &&
-                               rcc_parser_cxx_type_namespace_matches_qualified_name) {
-                        namespace_matches =
-                            rcc_parser_cxx_type_namespace_matches_qualified_name(
-                                entry->cxx_namespace, namespace_name);
-                    }
-                    if (namespace_matches) return entry->type;
                 }
             }
             for (tag = parser_tag_names; tag; tag = tag->next) {
@@ -2670,8 +2815,19 @@ void rcc_parser_define_cxx_constructor_type(const char* name, Type* type,
     if (!name || !type || arity_mask == 0u) return;
     type->cxx_constructor_arity_mask = arity_mask;
     parser_define_type(name, type);
-    entry = parser_type_names;
-    entry->cxx_constructor_arity_mask = arity_mask;
+    /* parser_define_type reuses an existing compatible entry instead of
+     * pushing a new one when the name is already registered, so the head
+     * of the list is not necessarily this type's entry.  Writing the mask
+     * into the head entry corrupts an unrelated type's mask (and leaves
+     * this type's entry stale); find the entry that actually names this
+     * type and record the mask there. */
+    for (entry = parser_type_names; entry; entry = entry->next) {
+        if (entry->type == type && entry->name &&
+            strcmp(entry->name, name) == 0) {
+            entry->cxx_constructor_arity_mask = arity_mask;
+            return;
+        }
+    }
 }
 
 uint32_t rcc_parser_cxx_constructor_arity_mask(Type* type) {
@@ -3485,6 +3641,17 @@ static const char* parse_expression_qualified_name(SourceLoc loc) {
                           advance()->value.str_val);
     while (match(TOK_SCOPE)) {
         qualified_name_append(&buffer, &capacity, &length, "::");
+        if (parser_cxx_mode && check(TOK_OPERATOR) &&
+            rcc_parse_cxx_operator_member_name) {
+            /* An operator-function-id segment: `F::operator()`. */
+            const char* operator_name =
+                rcc_parse_cxx_operator_member_name();
+            if (operator_name) {
+                qualified_name_append(&buffer, &capacity, &length,
+                                      operator_name);
+                continue;
+            }
+        }
         if (!check(TOK_IDENT)) {
             rcc_error(peek()->loc, "expected identifier after ::");
             break;
@@ -3701,8 +3868,35 @@ static Expr* parse_primary(void) {
         (check(TOK_NEW) || check(TOK_DELETE))) {
         return rcc_parse_cxx_special_expression();
     }
+    if (parser_cxx_mode && rcc_parse_cxx_special_expression &&
+        check(TOK_SCOPE) && parser.cur->next &&
+        (parser.cur->next->type == TOK_NEW ||
+         parser.cur->next->type == TOK_DELETE)) {
+        /* Global allocation/deallocation functions: `::new (addr) T(...)`,
+         * `::delete p`.  The leading scope qualifier does not change the
+         * expression's meaning here. */
+        advance();
+        return rcc_parse_cxx_special_expression();
+    }
     if (parser_cxx_mode && rcc_parse_cxx_lambda && check(TOK_LBRACKET)) {
         return rcc_parse_cxx_lambda();
+    }
+    if (parser_cxx_mode && rcc_parse_cxx_operator_call_expression &&
+        check(TOK_OPERATOR)) {
+        /* Unqualified member operator call: `(operator*())`. */
+        Expr* operator_call = rcc_parse_cxx_operator_call_expression();
+        if (operator_call) return operator_call;
+    }
+    if (parser_cxx_mode && rcc_parse_cxx_operator_function_id &&
+        (check(TOK_OPERATOR) ||
+         (check(TOK_SCOPE) && parser.cur->next &&
+          parser.cur->next->type == TOK_OPERATOR))) {
+        /* A namespace-scope operator function named in an expression:
+         * `operator new(n)`, `::operator delete(p)`.  The member hook
+         * above has already declined (or the name is `::`-qualified), so
+         * the operator-function-id denotes an ordinary function. */
+        Expr* operator_id = rcc_parse_cxx_operator_function_id();
+        if (operator_id) return operator_id;
     }
     if (parser_cxx_mode && match(TOK_THIS)) {
         return expr_ident("this", loc);
@@ -3903,6 +4097,14 @@ static Expr* parse_primary(void) {
         parser_builtin_name("__builtin_va_arg")) {
         return parse_builtin_vararg(loc);
     }
+    /* A member selected through a decltype specifier, such as
+     * `decltype(f(x))::value`, is claimed by its own transactional hook:
+     * no other primary-expression form starts with the decltype keyword. */
+    if (parser_cxx_mode && rcc_parse_cxx_decltype_member &&
+        check(TOK_DECLTYPE)) {
+        Expr* decltype_member = rcc_parse_cxx_decltype_member();
+        if (decltype_member) return decltype_member;
+    }
     /* A dependent type parameter's qualified member spelling must be claimed
      * before the general qualified-name/template probes; those probes cannot
      * consume the disambiguating `template` keyword transactionally. */
@@ -3928,6 +4130,11 @@ static Expr* parse_primary(void) {
         (check(TOK_IDENT) || check(TOK_SCOPE))) {
         Expr* template_member = rcc_parse_cxx_qualified_template_member();
         if (template_member) return template_member;
+    }
+    if (parser_cxx_mode && rcc_parse_cxx_alias_qualified_member &&
+        (check(TOK_IDENT) || check(TOK_SCOPE))) {
+        Expr* alias_member = rcc_parse_cxx_alias_qualified_member();
+        if (alias_member) return alias_member;
     }
     /* C++ aggregate direct-list initialization has the same storage and
      * initializer semantics as the compound-literal node already used by
@@ -4126,7 +4333,13 @@ static Expr* parse_postfix_tail(Expr* e) {
     while (1) {
         SourceLoc loc = peek()->loc;
 
-        if (match(TOK_LBRACKET)) {
+        if (!(parser_cxx_constraint_clause && check(TOK_LBRACKET) &&
+              check_next(TOK_LBRACKET)) &&
+            match(TOK_LBRACKET)) {
+            /* In a requires-clause a following `[[` begins the declaration's
+             * attribute specifier, not a subscript: constraint expressions
+             * have no subscript postfix, so leave the brackets for the
+             * declaration parser. */
             Expr* index = parse_expression();
             expect(TOK_RBRACKET, "]");
             e = expr_index(e, index, loc);
@@ -4150,6 +4363,13 @@ static Expr* parse_postfix_tail(Expr* e) {
                                   "unknown pseudo-destructor type '%s'",
                                   e->member_destructor_name);
                     }
+                }
+            } else if (parser_cxx_mode && check(TOK_OPERATOR) &&
+                       rcc_parse_cxx_operator_member_name) {
+                const char* operator_name =
+                    rcc_parse_cxx_operator_member_name();
+                if (operator_name) {
+                    e = expr_member(e, operator_name, loc);
                 }
             } else {
                 Token* name = expect(TOK_IDENT, "member name");
@@ -4182,6 +4402,15 @@ static Expr* parse_postfix_tail(Expr* e) {
                                   "unknown pseudo-destructor type '%s'",
                                   m->member_destructor_name);
                     }
+                    e = m;
+                }
+            } else if (parser_cxx_mode && check(TOK_OPERATOR) &&
+                       rcc_parse_cxx_operator_member_name) {
+                const char* operator_name =
+                    rcc_parse_cxx_operator_member_name();
+                if (operator_name) {
+                    Expr* m = expr_member(e, operator_name, loc);
+                    m->kind = EXPR_PTR_MEMBER;
                     e = m;
                 }
             } else {
@@ -4376,13 +4605,23 @@ static Expr* parse_unary(void) {
         if (is_type_start()) {
             Type* cast_type = parse_type_spec();
             cast_type = parse_type_name_declarator(cast_type, loc);
-            expect(TOK_RPAREN, ")");
-            if (check(TOK_LBRACE)) {
-                Expr* literal = parse_initializer();
-                literal->compound_type = cast_type;
-                return parse_postfix_tail(literal);
+            if (parser_cxx_mode && !check(TOK_RPAREN)) {
+                /* The type name is not followed by `)`: this was a
+                 * parenthesized expression whose first operand merely
+                 * starts with a type name (for example
+                 * `(Trait<T>::value || x)`), not a cast.  Restore the
+                 * tokens and let the primary-expression parser take it. */
+                parser.cur = saved_cur;
+                parser.prev = saved_prev;
+            } else {
+                expect(TOK_RPAREN, ")");
+                if (check(TOK_LBRACE)) {
+                    Expr* literal = parse_initializer();
+                    literal->compound_type = cast_type;
+                    return parse_postfix_tail(literal);
+                }
+                return expr_cast(cast_type, parse_unary(), loc);
             }
-            return expr_cast(cast_type, parse_unary(), loc);
         }
         parser.cur = saved_cur;
         parser.prev = saved_prev;
@@ -4491,23 +4730,18 @@ static Expr* parse_additive(void) {
 
 static bool parser_cxx_template_shift_closes_arguments(void) {
     Token* token = parser.cur;
-    TokenType next_type;
     if (!parser_cxx_template_default_at_argument_boundary() || !token ||
         token->type != TOK_RSHIFT) {
         return false;
     }
-    next_type = token->next ? token->next->type : TOK_EOF;
-    /* In a non-type template argument, a trailing `>>` closes nested
-     * template-ids when no right operand follows. Leave it for expect('>')
-     * to split; parenthesized shifts and shifts with an operand still parse
-     * as expressions. */
-    return next_type == TOK_COMMA || next_type == TOK_GT ||
-           next_type == TOK_ASSIGN || next_type == TOK_EQ ||
-           next_type == TOK_NE ||
-           next_type == TOK_RPAREN || next_type == TOK_RBRACKET ||
-           next_type == TOK_RBRACE || next_type == TOK_LBRACE ||
-           next_type == TOK_COLON || next_type == TOK_SEMICOLON ||
-           next_type == TOK_EOF;
+    /* In a template argument (or a template parameter default), an
+     * unparenthesized `>>` at the argument's own parenthesis depth
+     * closes nested template-ids: the standard's lexical rule splits
+     * it into two `>` tokens, and a genuine shift operand must be
+     * parenthesized (which raises the parenthesis depth above the
+     * argument boundary).  Leave the token for expect('>') to split,
+     * whatever token follows the two closes. */
+    return true;
 }
 
 /* Shift: a << b, a >> b */
@@ -4860,6 +5094,18 @@ static Expr* parse_initializer(void) {
             }
             {
                 Expr* value = parse_initializer();
+                if (parser_cxx_mode && match(TOK_ELLIPSIS)) {
+                    /* A pack expansion as a braced-initializer element:
+                     * `return {{a[I]...}};` in to_array_impl.  Mark the
+                     * element the same way the call-argument and
+                     * mem-initializer parsers mark theirs. */
+                    value->cxx_pack_expansion = true;
+                    if (value->kind == EXPR_IDENT && value->ident_name) {
+                        value->cxx_pack_expansion_name = value->ident_name;
+                    } else {
+                        value->cxx_pack_expansion_pattern = value;
+                    }
+                }
                 if (designators) {
                     ParsedInitializerDesignator* reversed = NULL;
                     ParsedInitializerDesignator* item = designators->next;
@@ -5225,6 +5471,14 @@ static void parser_complete_enum_constant_types(Type* enum_type) {
 
 static void parse_enum_body(Type* enum_type, bool scoped,
                             const char* enum_tag) {
+    /* For a scoped enum, enumerators are registered under their qualified
+     * spelling (`chars_format::fixed`), but an enumerator value expression
+     * inside the body names earlier enumerators unqualified
+     * (`general = fixed | scientific`).  Shadow each enumerator with an
+     * unqualified entry for the duration of the body and unlink those
+     * exact entries when the body closes. */
+    ParserEnumConstant** shadow_entries = NULL;
+    int shadow_count = 0;
     int64_t next_value = 0;
     Type* next_value_type = type_int;
     bool next_value_is_unsigned = false;
@@ -5300,6 +5554,18 @@ static void parse_enum_body(Type* enum_type, bool scoped,
                 parser_cxx_mode ? value_type_before_close : type_int,
                 is_maybe_unused,
                 is_deprecated, deprecated_message);
+            if (scoped && enum_tag) {
+                parser_define_enum_constant(
+                    name->value.str_val, value, enum_type,
+                    parser_cxx_mode ? value_type_before_close : type_int,
+                    is_maybe_unused,
+                    is_deprecated, deprecated_message);
+                shadow_entries = ast_arena_grow(
+                    shadow_entries,
+                    sizeof(*shadow_entries) * (size_t)shadow_count,
+                    sizeof(*shadow_entries) * (size_t)(shadow_count + 1));
+                shadow_entries[shadow_count++] = parser_enum_constants;
+            }
             enum_type->enum_constants = ast_arena_grow(
                 enum_type->enum_constants,
                 sizeof(*enum_type->enum_constants) *
@@ -5388,6 +5654,13 @@ static void parse_enum_body(Type* enum_type, bool scoped,
         enum_select_underlying_type(enum_type, close_loc);
     }
     expect(TOK_RBRACE, "}");
+    for (int index = 0; index < shadow_count; ++index) {
+        ParserEnumConstant** link = &parser_enum_constants;
+        while (*link && *link != shadow_entries[index]) {
+            link = &(*link)->next;
+        }
+        if (*link) *link = shadow_entries[index]->next;
+    }
     parser_complete_enum_constant_types(enum_type);
 }
 
@@ -6880,6 +7153,12 @@ static bool parse_member_pointer_level(ParsedPointerLevel** level_out) {
     if (!star) return false;
     owner_name[owner_length] = '\0';
     owner = rcc_parser_lookup_type(owner_name);
+    if (!owner && rcc_parser_cxx_template_parameter_type) {
+        /* The owner of a pointer-to-member declarator can be a type
+         * template parameter (`R (C::*)(Args...)`); it is not in the
+         * type-name registry, so substitute its dependent placeholder. */
+        owner = rcc_parser_cxx_template_parameter_type(owner_name);
+    }
     if (!owner || (owner->kind != TYPE_STRUCT &&
                    owner->kind != TYPE_UNION)) {
         return false;
@@ -7455,6 +7734,197 @@ static Stmt* cxx_wrap_selection_init(Stmt* init, Stmt* selection,
     return stmt_block(statements, loc);
 }
 
+static Token* cxx_skip_template_argument_tokens(Token* token) {
+    int angle_depth = 0;
+    int nesting = 0;
+    for (; token; token = token->next) {
+        switch (token->type) {
+            case TOK_LT:
+                if (nesting == 0) ++angle_depth;
+                break;
+            case TOK_GT:
+                if (nesting == 0 && --angle_depth == 0) return token->next;
+                break;
+            case TOK_RSHIFT:
+                if (nesting == 0) {
+                    angle_depth -= 2;
+                    if (angle_depth <= 0) return token->next;
+                }
+                break;
+            case TOK_LPAREN:
+            case TOK_LBRACKET:
+            case TOK_LBRACE:
+                ++nesting;
+                break;
+            case TOK_RPAREN:
+                if (nesting == 0) return NULL;
+                --nesting;
+                break;
+            case TOK_RBRACKET:
+            case TOK_RBRACE:
+                if (nesting > 0) --nesting;
+                break;
+            case TOK_SEMICOLON:
+                return NULL;
+            default:
+                break;
+        }
+    }
+    return NULL;
+}
+
+static Token* cxx_skip_balanced_tokens(Token* token, TokenType open,
+                                       TokenType close) {
+    int depth = 0;
+    for (; token; token = token->next) {
+        if (token->type == open) {
+            ++depth;
+        } else if (token->type == close) {
+            if (--depth == 0) return token->next;
+        }
+    }
+    return NULL;
+}
+
+static bool cxx_fundamental_type_token(TokenType type) {
+    switch (type) {
+        case TOK_VOID:
+        case TOK_CHAR:
+        case TOK_SHORT:
+        case TOK_INT:
+        case TOK_LONG:
+        case TOK_FLOAT:
+        case TOK_DOUBLE:
+        case TOK_SIGNED:
+        case TOK_UNSIGNED:
+        case TOK__BOOL:
+        case TOK_BOOL:
+        case TOK_WCHAR_T:
+        case TOK_CHAR8_T:
+        case TOK_CHAR16_T:
+        case TOK_CHAR32_T:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/* A C++ condition may be a declaration instead of an expression:
+ * `if (void* result = try_current(...))`, `while (auto it = next())`.
+ * The grammar requires a brace-or-equal initializer, which keeps the
+ * shape distinct from an assignment expression.  Purely lexical: scan
+ * a decl-specifier-seq and a declarator and require `=` or `{` after
+ * the declarator name. */
+static bool cxx_condition_declaration_starts(void) {
+    Token* token;
+    if (!parser_cxx_mode || !parser.cur) return false;
+    token = parser.cur;
+    while (token && (token->type == TOK_CONST ||
+                     token->type == TOK_VOLATILE)) {
+        token = token->next;
+    }
+    if (!token) return false;
+    if (cxx_fundamental_type_token(token->type) ||
+        token->type == TOK_AUTO) {
+        token = token->next;
+        while (token && cxx_fundamental_type_token(token->type)) {
+            token = token->next;
+        }
+        while (token && (token->type == TOK_CONST ||
+                         token->type == TOK_VOLATILE)) {
+            token = token->next;
+        }
+    } else if (token->type == TOK_STRUCT || token->type == TOK_CLASS ||
+               token->type == TOK_UNION || token->type == TOK_ENUM) {
+        token = token->next;
+        if (!token || token->type != TOK_IDENT) return false;
+        token = token->next;
+    } else if (token->type == TOK_DECLTYPE) {
+        token = token->next;
+        if (!token || token->type != TOK_LPAREN) return false;
+        token = cxx_skip_balanced_tokens(token, TOK_LPAREN, TOK_RPAREN);
+        if (!token) return false;
+    } else if (token->type == TOK_TYPENAME || token->type == TOK_SCOPE ||
+               token->type == TOK_IDENT) {
+        if (token->type == TOK_TYPENAME) token = token->next;
+        for (;;) {
+            if (token && token->type == TOK_SCOPE) token = token->next;
+            if (!token || token->type != TOK_IDENT) return false;
+            token = token->next;
+            if (token && token->type == TOK_LT) {
+                token = cxx_skip_template_argument_tokens(token);
+                if (!token) return false;
+            }
+            if (token && token->type == TOK_SCOPE) {
+                token = token->next;
+                continue;
+            }
+            break;
+        }
+    } else {
+        return false;
+    }
+    while (token && (token->type == TOK_STAR || token->type == TOK_AMP ||
+                     token->type == TOK_AND || token->type == TOK_CONST ||
+                     token->type == TOK_VOLATILE)) {
+        token = token->next;
+    }
+    if (!token || token->type != TOK_IDENT) return false;
+    token = token->next;
+    return token && (token->type == TOK_ASSIGN ||
+                     token->type == TOK_LBRACE);
+}
+
+/* Parse a condition declaration and return the declared variable as the
+ * controlling expression; the declaration statement itself is returned
+ * through `declaration_out` so the caller can sequence it before the
+ * selection statement.  A condition declaration is terminated by the
+ * closing parenthesis rather than a semicolon, so splice a synthetic
+ * semicolon token in front of that parenthesis and let the ordinary
+ * declaration parser consume it. */
+static Expr* cxx_parse_condition_declaration(Stmt** declaration_out,
+                                             SourceLoc loc) {
+    Token* predecessor = NULL;
+    Token* close = NULL;
+    Token* semicolon;
+    Stmt* declaration;
+    Decl* decl;
+    Expr* condition;
+    int depth = 0;
+    for (Token* token = parser.cur; token; token = token->next) {
+        if (token->type == TOK_LPAREN || token->type == TOK_LBRACKET ||
+            token->type == TOK_LBRACE) {
+            ++depth;
+        } else if (token->type == TOK_RPAREN) {
+            if (depth == 0) {
+                close = token;
+                break;
+            }
+            --depth;
+        } else if (token->type == TOK_RBRACKET ||
+                   token->type == TOK_RBRACE) {
+            if (depth > 0) --depth;
+        }
+        predecessor = token;
+    }
+    if (!close || !predecessor) return NULL;
+    semicolon = token_new(TOK_SEMICOLON, close->loc);
+    semicolon->next = close;
+    predecessor->next = semicolon;
+    declaration = parse_declaration();
+    if (declaration_out) *declaration_out = declaration;
+    if (!declaration || declaration->kind != STMT_DECL ||
+        !declaration->decl || declaration->decl->kind != DECL_VAR ||
+        !declaration->decl->name) {
+        return NULL;
+    }
+    decl = declaration->decl;
+    condition = expr_ident(decl->name, loc);
+    condition->ident_decl = decl;
+    if (decl->type) condition->type = decl->type;
+    return condition;
+}
+
 static Stmt* parse_if_stmt(void) {
     SourceLoc loc = previous()->loc;
     bool is_constexpr = parser_cxx_mode && match(TOK_CONSTEXPR);
@@ -7462,6 +7932,7 @@ static Stmt* parse_if_stmt(void) {
         rcc_error(loc, "if constexpr requires C++17 or newer");
     }
     Stmt* init = NULL;
+    Stmt* condition_declaration = NULL;
     expect(TOK_LPAREN, "(");
     if (cxx_selection_has_init()) {
         if (!rcc_parser_cxx_standard_at_least(17)) {
@@ -7477,7 +7948,16 @@ static Stmt* parse_if_stmt(void) {
             init = stmt_expr(init_expr, init_expr ? init_expr->loc : init_loc);
         }
     }
-    Expr* cond = parse_expression();
+    Expr* cond;
+    if (cxx_condition_declaration_starts()) {
+        cond = cxx_parse_condition_declaration(&condition_declaration, loc);
+        if (!cond) {
+            rcc_error(loc, "invalid condition declaration");
+            cond = expr_int(0, loc);
+        }
+    } else {
+        cond = parse_expression();
+    }
     expect(TOK_RPAREN, ")");
 
     Stmt* then_stmt = parse_statement();
@@ -7489,6 +7969,10 @@ static Stmt* parse_if_stmt(void) {
 
     Stmt* statement = stmt_if(cond, then_stmt, else_stmt, loc);
     statement->if_is_constexpr = is_constexpr;
+    if (condition_declaration) {
+        statement = cxx_wrap_selection_init(condition_declaration,
+                                            statement, loc);
+    }
     return cxx_wrap_selection_init(init, statement, loc);
 }
 
@@ -7563,10 +8047,25 @@ static Stmt* parse_switch_stmt(void) {
             init = stmt_expr(init_expr, init_expr ? init_expr->loc : init_loc);
         }
     }
-    Expr* expr = parse_expression();
+    Stmt* condition_declaration = NULL;
+    Expr* expr;
+    if (cxx_condition_declaration_starts()) {
+        expr = cxx_parse_condition_declaration(&condition_declaration, loc);
+        if (!expr) {
+            rcc_error(loc, "invalid condition declaration");
+            expr = expr_int(0, loc);
+        }
+    } else {
+        expr = parse_expression();
+    }
     expect(TOK_RPAREN, ")");
     Stmt* body = parse_statement();
-    return cxx_wrap_selection_init(init, stmt_switch(expr, body, loc), loc);
+    Stmt* statement = stmt_switch(expr, body, loc);
+    if (condition_declaration) {
+        statement = cxx_wrap_selection_init(condition_declaration,
+                                            statement, loc);
+    }
+    return cxx_wrap_selection_init(init, statement, loc);
 }
 
 static Stmt* parse_return_stmt(void) {
@@ -7963,7 +8462,12 @@ static Decl* parser_make_variable_decl(const char* name, Type* type,
     if (is_consteval) {
         rcc_error(loc, "consteval declaration must declare a function");
     }
-    if (parser_cxx_mode && rcc_parser_cxx_add_value_binding) {
+    if (parser_cxx_mode && rcc_parser_cxx_add_local_value_binding) {
+        /* The binding carries the declaration so C++ dependence checks
+         * can see the initializer (a local constexpr whose value comes
+         * from a dependent trait, for example). */
+        rcc_parser_cxx_add_local_value_binding(declaration);
+    } else if (parser_cxx_mode && rcc_parser_cxx_add_value_binding) {
         rcc_parser_cxx_add_value_binding(name, type);
     }
     return declaration;
@@ -8896,6 +9400,18 @@ Stmt* parse_declaration(void) {
             parser_apply_c_maybe_unused_attribute(
                 declaration, is_maybe_unused || declarator_is_maybe_unused);
             declaration->is_weak = is_weak;
+            if (parser_cxx_mode && match(TOK_ASSIGN)) {
+                /* A deleted (or defaulted) function declaration:
+                 * `void strong_order() = delete;` is libcxx's ADL poison
+                 * pill idiom and must not fall through to the `;` check. */
+                if (match(TOK_DELETE)) {
+                    declaration->func_is_deleted = true;
+                } else if (!match(TOK_DEFAULT)) {
+                    rcc_error(peek()->loc,
+                              "expected delete or default after '=' in "
+                              "function declaration");
+                }
+            }
             stmtlist_append(&declarations, stmt_decl(declaration, loc));
             while (match(TOK_COMMA)) {
                 const char* next_name = NULL;

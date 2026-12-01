@@ -8611,8 +8611,7 @@ static void gen64_cxx_initialize_member_initializers(
               rcc_sema_cxx_trivially_copyable(field->type)))) {
             if (!initializer->constructor) {
                 Expr* copy_expression = NULL;
-                if (ast_cxx_is_aggregate(field->type) &&
-                    rcc_sema_cxx_trivially_copyable(field->type)) {
+                if (rcc_sema_cxx_trivially_copyable(field->type)) {
                     Type* value_type = initializer->value
                         ? (initializer->value->type
                                ? initializer->value->type
@@ -9155,8 +9154,7 @@ static void gen64_cxx_initialize_object_mode_impl(
                   rcc_sema_cxx_trivially_copyable(field->type)))) {
                 if (!initializer->constructor) {
                     Expr* copy_expression = NULL;
-                    if (ast_cxx_is_aggregate(field->type) &&
-                        rcc_sema_cxx_trivially_copyable(field->type)) {
+                    if (rcc_sema_cxx_trivially_copyable(field->type)) {
                         Type* value_type = initializer->value
                             ? (initializer->value->type
                                    ? initializer->value->type
@@ -16011,6 +16009,8 @@ static int codegen64_asm_register(const char* constraint)
         case 'd': return RDX;
         case 'S': return RSI;
         case 'D': return RDI;
+        case 'q': return RAX; /* Byte register; sema assigns the actual
+                               * register from the byte class. */
         case 'r':
         case 'X': return R10;
         case 'g': return R10; /* Select the register alternative of GCC g. */
@@ -16018,6 +16018,38 @@ static int codegen64_asm_register(const char* constraint)
         case 'n': return -2;  /* Integer constant */
         default: return -1;
     }
+}
+
+/* The CC64 condition code for a condition-code output operand
+ * ("=@ccz" and friends), or -1 when the operand is not one. */
+static int codegen64_asm_cc_condition(const AsmOperand* operand)
+{
+    const char* name;
+    if (!operand) return -1;
+    name = operand->constraint;
+    if (!name) return -1;
+    while (*name == '=' || *name == '+' || *name == '&') ++name;
+    if (name[0] != '@' || name[1] != 'c' || name[2] != 'c') return -1;
+    name += 3;
+    if (strcmp(name, "o") == 0) return CC64_O;
+    if (strcmp(name, "no") == 0) return CC64_NO;
+    if (strcmp(name, "b") == 0 || strcmp(name, "c") == 0 ||
+        strcmp(name, "nae") == 0) return CC64_B;
+    if (strcmp(name, "ae") == 0 || strcmp(name, "nc") == 0 ||
+        strcmp(name, "nb") == 0) return CC64_AE;
+    if (strcmp(name, "e") == 0 || strcmp(name, "z") == 0) return CC64_E;
+    if (strcmp(name, "ne") == 0 || strcmp(name, "nz") == 0) return CC64_NE;
+    if (strcmp(name, "be") == 0 || strcmp(name, "na") == 0) return CC64_BE;
+    if (strcmp(name, "a") == 0 || strcmp(name, "nbe") == 0) return CC64_A;
+    if (strcmp(name, "s") == 0) return CC64_S;
+    if (strcmp(name, "ns") == 0) return CC64_NS;
+    if (strcmp(name, "p") == 0 || strcmp(name, "pe") == 0) return CC64_P;
+    if (strcmp(name, "np") == 0 || strcmp(name, "po") == 0) return CC64_NP;
+    if (strcmp(name, "l") == 0 || strcmp(name, "nge") == 0) return CC64_L;
+    if (strcmp(name, "ge") == 0 || strcmp(name, "nl") == 0) return CC64_GE;
+    if (strcmp(name, "le") == 0 || strcmp(name, "ng") == 0) return CC64_LE;
+    if (strcmp(name, "g") == 0 || strcmp(name, "nle") == 0) return CC64_G;
+    return -1;
 }
 
 static const char* codegen64_asm_constraint_name(const char* constraint)
@@ -18041,6 +18073,194 @@ static bool codegen64_asm_emit_extended_state(Module* mod, const char* text,
     return true;
 }
 
+/* cmpxchg src, r/m: 0F B0 (byte) or 0F B1, with the source register in
+ * the ModRM reg field.  The atomic helpers in the C++ headers spell it
+ * with an explicit width suffix and usually under a lock prefix. */
+static bool codegen64_asm_emit_cmpxchg(Module* mod, const char* text,
+                                       size_t length, bool lock_prefix)
+{
+    size_t cursor;
+    size_t comma;
+    size_t first_length;
+    size_t second_begin;
+    size_t second_length;
+    int source;
+    int source_width;
+    int width;
+    char suffix = 0;
+    if (length < 8u || strncmp(text, "cmpxchg", 7u) != 0) return false;
+    cursor = 7u;
+    if (text[cursor] == 'b' || text[cursor] == 'w' ||
+        text[cursor] == 'l' || text[cursor] == 'q') {
+        suffix = text[cursor];
+        ++cursor;
+    }
+    if (cursor >= length ||
+        (text[cursor] != ' ' && text[cursor] != '\t')) return false;
+    while (cursor < length && (text[cursor] == ' ' || text[cursor] == '\t')) {
+        ++cursor;
+    }
+    comma = cursor;
+    while (comma < length && text[comma] != ',') ++comma;
+    if (comma == length) return false;
+    first_length = comma - cursor;
+    while (first_length > 0u &&
+           (text[cursor + first_length - 1u] == ' ' ||
+            text[cursor + first_length - 1u] == '\t')) --first_length;
+    second_begin = comma + 1u;
+    while (second_begin < length &&
+           (text[second_begin] == ' ' || text[second_begin] == '\t')) {
+        ++second_begin;
+    }
+    second_length = length - second_begin;
+    while (second_length > 0u &&
+           (text[second_begin + second_length - 1u] == ' ' ||
+            text[second_begin + second_length - 1u] == '\t')) {
+        --second_length;
+    }
+    if (!codegen64_asm_parse_register_width(text + cursor, first_length,
+                                            &source, &source_width)) {
+        return false;
+    }
+    /* The template expansion prints a register's full name (%rcx) even
+     * for a byte operand, so the written register width need not match
+     * the suffixed operation width; the register identity is what the
+     * encoding consumes. */
+    width = suffix == 'b' ? 1 : suffix == 'w' ? 2 :
+            suffix == 'l' ? 4 : suffix == 'q' ? 8 : source_width;
+    {
+        int destination;
+        int destination_width;
+        int base;
+        int32_t displacement;
+        if (codegen64_asm_parse_register_width(
+                text + second_begin, second_length,
+                &destination, &destination_width)) {
+            (void)destination_width;
+            if (lock_prefix) emit_byte(mod, 0xF0);
+            if (width == 2) emit_byte(mod, 0x66);
+            emit_rex(mod, width == 8, source, 0, destination);
+            emit_byte(mod, 0x0F);
+            emit_byte(mod, width == 1 ? 0xB0 : 0xB1);
+            emit_byte(mod, modrm64(3, source, destination));
+            return true;
+        }
+        if (!codegen64_asm_parse_memory(text + second_begin, second_length,
+                                        &base, &displacement)) {
+            return false;
+        }
+        if (lock_prefix) emit_byte(mod, 0xF0);
+        if (width == 2) emit_byte(mod, 0x66);
+        emit_rex(mod, width == 8, source, 0, base);
+        emit_byte(mod, 0x0F);
+        emit_byte(mod, width == 1 ? 0xB0 : 0xB1);
+        codegen64_asm_emit_modrm_memory(mod, source, base, displacement);
+        return true;
+    }
+}
+
+/* xchg src, r/m: 86 (byte) or 87, same operand layout as cmpxchg.
+ * Also cmpxchg8b r/m64: 0F C7 /1, the one-operand form the atomic
+ * helpers use for double-width compare-and-exchange. */
+static bool codegen64_asm_emit_xchg(Module* mod, const char* text,
+                                    size_t length, bool lock_prefix)
+{
+    size_t cursor;
+    size_t comma;
+    size_t first_length;
+    size_t second_begin;
+    size_t second_length;
+    int source;
+    int source_width;
+    int width;
+    char suffix = 0;
+    if (length >= 10u && strncmp(text, "cmpxchg8b", 9u) == 0 &&
+        (text[9] == ' ' || text[9] == '\t')) {
+        int base;
+        int32_t displacement;
+        cursor = 9u;
+        while (cursor < length &&
+               (text[cursor] == ' ' || text[cursor] == '\t')) ++cursor;
+        if (!codegen64_asm_parse_memory(text + cursor, length - cursor,
+                                        &base, &displacement)) {
+            return false;
+        }
+        if (lock_prefix) emit_byte(mod, 0xF0);
+        emit_rex(mod, false, 1, 0, base);
+        emit_byte(mod, 0x0F);
+        emit_byte(mod, 0xC7);
+        codegen64_asm_emit_modrm_memory(mod, 1, base, displacement);
+        return true;
+    }
+    if (length < 5u || strncmp(text, "xchg", 4u) != 0) return false;
+    cursor = 4u;
+    if (text[cursor] == 'b' || text[cursor] == 'w' ||
+        text[cursor] == 'l' || text[cursor] == 'q') {
+        suffix = text[cursor];
+        ++cursor;
+    }
+    if (cursor >= length ||
+        (text[cursor] != ' ' && text[cursor] != '\t')) return false;
+    while (cursor < length && (text[cursor] == ' ' || text[cursor] == '\t')) {
+        ++cursor;
+    }
+    comma = cursor;
+    while (comma < length && text[comma] != ',') ++comma;
+    if (comma == length) return false;
+    first_length = comma - cursor;
+    while (first_length > 0u &&
+           (text[cursor + first_length - 1u] == ' ' ||
+            text[cursor + first_length - 1u] == '\t')) --first_length;
+    second_begin = comma + 1u;
+    while (second_begin < length &&
+           (text[second_begin] == ' ' || text[second_begin] == '\t')) {
+        ++second_begin;
+    }
+    second_length = length - second_begin;
+    while (second_length > 0u &&
+           (text[second_begin + second_length - 1u] == ' ' ||
+            text[second_begin + second_length - 1u] == '\t')) {
+        --second_length;
+    }
+    if (!codegen64_asm_parse_register_width(text + cursor, first_length,
+                                            &source, &source_width)) {
+        return false;
+    }
+    /* The template expansion prints a register's full name (%rcx) even
+     * for a byte operand, so the written register width need not match
+     * the suffixed operation width; the register identity is what the
+     * encoding consumes. */
+    width = suffix == 'b' ? 1 : suffix == 'w' ? 2 :
+            suffix == 'l' ? 4 : suffix == 'q' ? 8 : source_width;
+    {
+        int destination;
+        int destination_width;
+        int base;
+        int32_t displacement;
+        if (codegen64_asm_parse_register_width(
+                text + second_begin, second_length,
+                &destination, &destination_width)) {
+            (void)destination_width;
+            if (lock_prefix) emit_byte(mod, 0xF0);
+            if (width == 2) emit_byte(mod, 0x66);
+            emit_rex(mod, width == 8, source, 0, destination);
+            emit_byte(mod, width == 1 ? 0x86 : 0x87);
+            emit_byte(mod, modrm64(3, source, destination));
+            return true;
+        }
+        if (!codegen64_asm_parse_memory(text + second_begin, second_length,
+                                        &base, &displacement)) {
+            return false;
+        }
+        if (lock_prefix) emit_byte(mod, 0xF0);
+        if (width == 2) emit_byte(mod, 0x66);
+        emit_rex(mod, width == 8, source, 0, base);
+        emit_byte(mod, width == 1 ? 0x86 : 0x87);
+        codegen64_asm_emit_modrm_memory(mod, source, base, displacement);
+        return true;
+    }
+}
+
 static bool codegen64_emit_asm_instruction(Module* mod, const char* text,
                                            size_t length, bool lock_prefix)
 {
@@ -18059,15 +18279,21 @@ static bool codegen64_emit_asm_instruction(Module* mod, const char* text,
     }
     if (length == 0u) return true;
     if (lock_prefix) {
-        if (length != 14u || strncmp(text, "orl $0, (%rsp)", length) != 0) {
-            return false;
+        if (length == 14u && strncmp(text, "orl $0, (%rsp)", length) == 0) {
+            emit_byte(mod, 0xF0);
+            emit_byte(mod, 0x83);
+            emit_byte(mod, 0x0C);
+            emit_byte(mod, 0x24);
+            emit_byte(mod, 0x00);
+            return true;
         }
-        emit_byte(mod, 0xF0);
-        emit_byte(mod, 0x83);
-        emit_byte(mod, 0x0C);
-        emit_byte(mod, 0x24);
-        emit_byte(mod, 0x00);
-        return true;
+        if (codegen64_asm_emit_cmpxchg(mod, text, length, true)) {
+            return true;
+        }
+        if (codegen64_asm_emit_xchg(mod, text, length, true)) {
+            return true;
+        }
+        return false;
     }
     if (length >= 4u && memcmp(text, "rep ", 4u) == 0) {
         text += 4u;
@@ -18130,6 +18356,8 @@ static bool codegen64_emit_asm_instruction(Module* mod, const char* text,
         return true;
     }
     if (codegen64_asm_emit_mov(mod, text, length)) return true;
+    if (codegen64_asm_emit_cmpxchg(mod, text, length, false)) return true;
+    if (codegen64_asm_emit_xchg(mod, text, length, false)) return true;
     if (codegen64_asm_emit_lea(mod, text, length)) return true;
     if (codegen64_asm_emit_addl_immediate(mod, text, length) ||
         codegen64_asm_emit_cmp_immediate(mod, text, length) ||
@@ -18313,6 +18541,11 @@ static void gen64_asm_stmt(Module* mod, Stmt* stmt)
             }
             continue;
         }
+        if (codegen64_asm_cc_condition(operand) >= 0) {
+            /* A condition-code output has no register; it is
+             * materialized with setcc after the template runs. */
+            continue;
+        }
         int reg = codegen64_asm_operand_register(operand);
         if (reg < 0) {
             rcc_error(stmt->loc,
@@ -18403,6 +18636,10 @@ static void gen64_asm_stmt(Module* mod, Stmt* stmt)
             template_memory_texts[template_index] =
                 codegen64_asm_memory_text(operand, stmt->loc);
             template_registers[template_index] = -1;
+        } else if (codegen64_asm_cc_condition(operand) >= 0) {
+            /* Templates do not name condition-code operands with a
+             * register; keep a harmless placeholder for the slot. */
+            template_registers[template_index] = RAX;
         } else {
             template_registers[template_index] =
                 codegen64_asm_operand_register(operand);
@@ -18601,6 +18838,19 @@ static void gen64_asm_stmt(Module* mod, Stmt* stmt)
 
     for (operand = stmt->asm_outputs; operand; operand = operand->next) {
         if (codegen64_asm_memory_operand(operand)) continue;
+        int cc_condition = codegen64_asm_cc_condition(operand);
+        if (cc_condition >= 0) {
+            /* Materialize the flags the template left behind into a
+             * zero-extended byte, then store it like any output. */
+            emit64_xor_reg_reg(mod, RAX, RAX);
+            emit64_setcc(mod, cc_condition, RAX);
+            emit64_push_reg(mod, RAX);
+            gen64_lvalue(mod, operand->expr);
+            emit64_mov_reg_reg(mod, RCX, RAX);
+            emit64_pop_reg(mod, RAX);
+            emit64_store_typed(mod, RCX, 0, RAX, operand->expr->type);
+            continue;
+        }
         int output_register = codegen64_asm_operand_register(operand);
         if (codegen64_asm_is_xmm_register(output_register)) {
             emit64_mov_gpr_from_xmm(mod, RAX, output_register - 64,
