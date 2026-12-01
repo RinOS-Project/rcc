@@ -21,6 +21,9 @@ typedef struct {
 
 extern Parser parser;
 extern void rcc_parser_set_cxx_template_default_mode(bool enabled);
+extern bool rcc_parser_set_cxx_constraint_clause(bool enabled);
+extern void rcc_parser_cxx_template_paren_enter(void);
+extern void rcc_parser_cxx_template_paren_leave(void);
 extern bool rcc_parser_type_lookup_is_ambiguous(const char* name);
 extern bool rcc_parser_cxx_split_template_close(void);
 extern bool rcc_parser_cxx_parenthesized_declarator_starts_member_pointer(void);
@@ -37,6 +40,17 @@ static CxxClass* active_class;
 static CxxClass* active_template_class_definition;
 static AST* active_ast;
 static CxxTemplate* qualified_variable_template_candidate;
+static CxxTemplate* qualified_function_template_candidate;
+static CxxTemplate* find_class_template(const char* qualified_name);
+static CxxTemplate* find_alias_template(const char* qualified_name);
+static bool cxx_template_non_type_constant_value(const Expr* expression,
+                                                 int64_t* value_out);
+static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
+                                      Type** arguments, int argument_count,
+                                      const int64_t* value_args,
+                                      const bool* value_present);
+static bool cxx_type_pattern_contains_dependent_component(
+    const Type* type, unsigned depth);
 
 static bool cxx_module_entity_lookup_visible(bool is_private) {
     return rcc_parser_module_entity_lookup_visible(is_private);
@@ -1561,9 +1575,68 @@ static bool cxx_paren_looks_like_function_parameters(void) {
         case TOK_DECLTYPE:
         case TOK_AUTO:
             break;
-        case TOK_IDENT:
-            if (!rcc_parser_lookup_type(token->value.str_val)) return false;
+        case TOK_IDENT: {
+            /* A parameter type may be qualified and/or a template-id:
+             * `const std::chrono::duration<int>& d`.  Walk the qualified
+             * chain, verify the whole name denotes a type, and skip a
+             * balanced template argument list so the declarator check
+             * below sees the token after the type. */
+            char qualified_name[512];
+            size_t qualified_length = 0u;
+            const char* last_segment = token->value.str_val;
+            qualified_name[0] = '\0';
+            for (;;) {
+                const char* segment = token->value.str_val;
+                size_t segment_length = segment ? strlen(segment) : 0u;
+                last_segment = segment;
+                if (qualified_length + segment_length + 3u >=
+                        sizeof(qualified_name)) {
+                    return false;
+                }
+                if (qualified_length != 0u) {
+                    memcpy(qualified_name + qualified_length, "::", 2u);
+                    qualified_length += 2u;
+                }
+                if (segment_length != 0u) {
+                    memcpy(qualified_name + qualified_length, segment,
+                           segment_length);
+                    qualified_length += segment_length;
+                }
+                qualified_name[qualified_length] = '\0';
+                if (token->next && token->next->type == TOK_SCOPE &&
+                    token->next->next &&
+                    token->next->next->type == TOK_IDENT) {
+                    token = token->next->next;
+                    continue;
+                }
+                break;
+            }
+            /* Class template names live in the namespace template
+             * registry, not the parser type-name table, so accept those
+             * (and alias templates) by their final segment as well. */
+            if (!rcc_parser_lookup_type(qualified_name) &&
+                !(last_segment && find_class_template(last_segment)) &&
+                !(last_segment && find_alias_template(last_segment))) {
+                return false;
+            }
+            if (token->next && token->next->type == TOK_LT) {
+                int depth = 0;
+                token = token->next;
+                while (token) {
+                    if (token->type == TOK_LT) {
+                        ++depth;
+                    } else if (token->type == TOK_GT) {
+                        if (--depth == 0) break;
+                    } else if (token->type == TOK_RSHIFT) {
+                        depth -= 2;
+                        if (depth <= 0) break;
+                    }
+                    token = token->next;
+                }
+                if (!token) return false;
+            }
             break;
+        }
         default:
             return false;
     }
@@ -1578,8 +1651,22 @@ static bool cxx_paren_looks_like_function_parameters(void) {
     }
     if (token->type == TOK_LPAREN && token->next &&
         (token->next->type == TOK_STAR || token->next->type == TOK_AMP ||
-         token->next->type == TOK_AND || token->next->type == TOK_IDENT)) {
+         token->next->type == TOK_AND)) {
         return true;
+    }
+    if (token->type == TOK_LPAREN && token->next &&
+        token->next->type == TOK_IDENT) {
+        /* `Type (name)` followed by `)`, `,`, `[` or `=` is a
+         * parenthesized declarator.  Anything else after the name — a
+         * call's `(` or a qualified name's `::` — means the parentheses
+         * hold a functional cast whose argument is a call expression:
+         * `sys_days end(days(chrono_detail::days_from_civil(...)))` is
+         * an object declaration, not a function declaration. */
+        Token* after = token->next->next;
+        return after && (after->type == TOK_RPAREN ||
+                         after->type == TOK_COMMA ||
+                         after->type == TOK_LBRACKET ||
+                         after->type == TOK_ASSIGN);
     }
     return false;
 }
@@ -1633,6 +1720,8 @@ static bool cxx_standard_feature_tokens_valid(Token* head) {
  * inference deliberately structural: expressions that need overload
  * resolution or a deferred template type are rejected instead of receiving a
  * guessed recovery type. */
+static Type* cxx_parser_expression_type(Expr* expression);
+
 static Type* cxx_lambda_capture_expression_type(Expr* expression) {
     Type* left;
     Type* right;
@@ -1731,6 +1820,27 @@ static Type* cxx_lambda_capture_expression_type(Expr* expression) {
             return left;
         case EXPR_COMPOUND:
             return expression->compound_type;
+        case EXPR_CALL: {
+            /* A functional cast whose target is a dependent or local
+             * alias type (`function_type(forward<F>(function))` in a
+             * lambda init-capture) reaches here as a plain call to the
+             * type's name: the parser's cast recognizer only stamps
+             * casts whose target it can resolve eagerly.  When the
+             * callee name denotes a type and not a value, the call is
+             * a functional cast to that type. */
+            Expr* callee = expression->call_func;
+            if (expression->type) return expression->type;
+            if (callee && callee->kind == EXPR_IDENT &&
+                callee->ident_name &&
+                !cxx_parser_value_type(callee->ident_name)) {
+                Type* cast_type = rcc_parser_lookup_type(callee->ident_name);
+                if (cast_type) return cast_type;
+            }
+            /* An ordinary call (`token = std::move(token)`): use the
+             * general expression-type walk, which resolves a function
+             * template call's deduced return type. */
+            return cxx_parser_expression_type(expression);
+        }
         default:
             return NULL;
     }
@@ -1883,11 +1993,65 @@ void rcc_parser_cxx_add_value_binding(const char* name, Type* type) {
     active_value_bindings = binding;
 }
 
+/* Like rcc_parser_cxx_add_value_binding, but the binding also carries
+ * the local's declaration so dependence checks can see its initializer:
+ * a function template's local `constexpr int pointer_kind =
+ * is_object_pointer<T>::value ? 1 : 0;` is value-dependent through its
+ * initializer even though its declared type is plain `int`. */
+void rcc_parser_cxx_add_local_value_binding(Decl* declaration) {
+    CxxParserValueBinding* binding;
+    if (!declaration || !declaration->name || !*declaration->name ||
+        !declaration->type) {
+        return;
+    }
+    for (binding = active_value_bindings; binding; binding = binding->next) {
+        if (binding->name &&
+            strcmp(binding->name, declaration->name) == 0) {
+            return;
+        }
+    }
+    binding = ast_arena_alloc(sizeof(*binding));
+    binding->name = declaration->name;
+    binding->type = declaration->type;
+    binding->declaration = declaration;
+    binding->next = active_value_bindings;
+    active_value_bindings = binding;
+}
+
+static CxxParserValueBinding* cxx_parser_find_value_binding(
+    const char* name) {
+    for (CxxParserValueBinding* binding = active_value_bindings;
+         binding; binding = binding->next) {
+        if (binding->name && name && strcmp(binding->name, name) == 0) {
+            return binding;
+        }
+    }
+    return NULL;
+}
+
+/* The type a name denotes for a further capture or a parser-time type
+ * query: a reference capture is lowered to a pointer parameter, but
+ * the captured name denotes the referred object, so a nested capture
+ * of the same name captures the object, not the pointer. */
+static Type* cxx_lambda_capture_object_type(const char* name, Type* type) {
+    if (!name || !type || strcmp(name, "this") == 0) return type;
+    if (type->kind != TYPE_PTR || type->is_reference || !type->base) {
+        return type;
+    }
+    for (CxxReferenceCapture* capture = active_reference_captures;
+         capture; capture = capture->next) {
+        if (capture->name && strcmp(capture->name, name) == 0) {
+            return type->base;
+        }
+    }
+    return type;
+}
+
 static Type* cxx_parser_value_type(const char* name) {
     for (CxxParserValueBinding* binding = active_value_bindings;
          binding; binding = binding->next) {
         if (binding->name && name && strcmp(binding->name, name) == 0) {
-            return binding->type;
+            return cxx_lambda_capture_object_type(name, binding->type);
         }
     }
     /* Nested template-template signatures have their own active template
@@ -1969,6 +2133,150 @@ const char* rcc_parser_cxx_resolve_local_using(const char* name,
  * already determined by the parsed AST.  Returning NULL is intentional: it
  * keeps genuinely dependent or unresolved expressions on the diagnostic
  * path instead of inventing a recovery type. */
+static Type* cxx_pattern_member_type(Type* left,
+                                     const char* member_name) {
+    if (!left || !member_name ||
+        !(left->cxx_template || left->tag)) {
+        return NULL;
+    }
+    {
+        /* The owner template comes from the specialization itself,
+         * or, for the injected class name inside the pattern's own
+         * definition (a bare tagged Type with neither cxx_class nor
+         * cxx_template), from the class-template registry. */
+        CxxTemplate* owner_template = left->cxx_template
+            ? (left->cxx_template->primary_template
+                   ? left->cxx_template->primary_template
+                   : left->cxx_template)
+            : find_class_template(left->tag);
+        if (!owner_template ||
+            owner_template->kind != TMPL_CLASS) {
+            return NULL;
+        }
+        /* While the pattern class itself is being defined,
+         * tmpl->templated_class is not yet assigned; the class
+         * under construction is the active definition instead. */
+        CxxClass* pattern_class = owner_template->templated_class;
+        if (!pattern_class) {
+            pattern_class = active_template_class_definition
+                ? active_template_class_definition : active_class;
+            if (!pattern_class || !pattern_class->name ||
+                !left->tag ||
+                strcmp(pattern_class->name, left->tag) != 0) {
+                return NULL;
+            }
+        }
+        int argument_count = left->cxx_template_args
+            ? left->cxx_template_arg_count : 0;
+        int64_t* member_values = cxx_allocate_zeroed_array(
+            sizeof(*member_values),
+            argument_count > 0 ? (size_t)argument_count : 1u);
+        bool* member_value_present = cxx_allocate_zeroed_array(
+            sizeof(*member_value_present),
+            argument_count > 0 ? (size_t)argument_count : 1u);
+        if (member_values && member_value_present &&
+            left->cxx_template_value_args) {
+            for (int index = 0; index < argument_count &&
+                                index < owner_template->param_count;
+                 ++index) {
+                int64_t constant_value;
+                if (owner_template->params[index].kind ==
+                        TPARAM_NONTYPE &&
+                    left->cxx_template_value_args[index] &&
+                    cxx_template_non_type_constant_value(
+                        left->cxx_template_value_args[index],
+                        &constant_value)) {
+                    member_values[index] = constant_value;
+                    member_value_present[index] = true;
+                }
+            }
+        }
+        /* Non-static data members are recorded as class fields,
+         * not as CxxMember entries. */
+        for (TypeParam* field = pattern_class->fields;
+             field; field = field->next) {
+            if (field->name && field->type &&
+                strcmp(field->name, member_name) == 0) {
+                /* With no specialization arguments (the injected
+                 * class name), the pattern field type is already
+                 * expressed in the pattern's own parameters. */
+                return left->cxx_template_args
+                    ? substitute_template_type(
+                          owner_template, field->type,
+                          left->cxx_template_args, argument_count,
+                          member_values, member_value_present)
+                    : field->type;
+            }
+        }
+        for (struct CxxMember* member = pattern_class->members;
+             member; member = member->next) {
+            if (member->decl && member->decl->name &&
+                member->decl->type &&
+                strcmp(member->decl->name,
+                       member_name) == 0) {
+                return left->cxx_template_args
+                    ? substitute_template_type(
+                          owner_template, member->decl->type,
+                          left->cxx_template_args, argument_count,
+                          member_values, member_value_present)
+                    : member->decl->type;
+            }
+        }
+        return NULL;
+    }
+}
+
+/* The recorded type of a data member named `name` in `cls` or one of
+ * its bases, or NULL when the class has no such member. */
+static Type* cxx_parser_class_member_type(const CxxClass* cls,
+                                          const char* name,
+                                          unsigned depth) {
+    Type* found;
+    if (!cls || !name || depth > 8u) return NULL;
+    for (TypeParam* field = cls->fields; field; field = field->next) {
+        if (field->name && field->type &&
+            strcmp(field->name, name) == 0) {
+            return field->type;
+        }
+    }
+    for (struct CxxMember* member = cls->members; member;
+         member = member->next) {
+        if (member->decl && member->decl->name && member->decl->type &&
+            member->decl->kind == DECL_VAR &&
+            strcmp(member->decl->name, name) == 0) {
+            return member->decl->type;
+        }
+    }
+    for (int index = 0; index < cls->base_count; ++index) {
+        found = cxx_parser_class_member_type(cls->bases[index].base,
+                                             name, depth + 1u);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+/* The type of a data member accessed on an object of a cv-qualified
+ * class type: the member type gains the object's qualifiers.  Reference
+ * members are exempt (the referent does not gain the object's
+ * qualifiers), as are function types. */
+static Type* cxx_parser_qualified_member_type(Type* member_type,
+                                              bool object_is_const,
+                                              bool object_is_volatile) {
+    Type* qualified;
+    if (!member_type || (!object_is_const && !object_is_volatile) ||
+        member_type->kind == TYPE_FUNC || member_type->is_reference ||
+        (member_type->is_const && !object_is_volatile) ||
+        (member_type->is_volatile && !object_is_const) ||
+        (member_type->is_const && member_type->is_volatile)) {
+        return member_type;
+    }
+    qualified = ast_arena_alloc(sizeof(*qualified));
+    *qualified = *member_type;
+    if (object_is_const) qualified->is_const = true;
+    if (object_is_volatile) qualified->is_volatile = true;
+    return qualified;
+}
+
 static Type* cxx_parser_expression_type(Expr* expression) {
     Type* left;
     Type* right;
@@ -1982,6 +2290,42 @@ static Type* cxx_parser_expression_type(Expr* expression) {
 
     switch (expression->kind) {
         case EXPR_IDENT:
+            if (expression->ident_name &&
+                strcmp(expression->ident_name, "this") == 0 &&
+                active_class && active_class->type) {
+                /* `this` inside a member body has the enclosing class
+                 * (pattern) type; the primary-expression parser leaves
+                 * the identifier untyped, which starved deduction for
+                 * shapes like `forward_as_tuple(*this)`.  The value
+                 * binding installed for the body carries the method's
+                 * cv-qualification (`const category_h*` inside a const
+                 * method); the raw class type does not, and deducing a
+                 * template argument from the unqualified pointer makes
+                 * the resulting instance non-viable for the actual
+                 * argument.  Prefer the binding's type.  Inside a
+                 * template the current instantiation is dependent, but
+                 * the pattern class type does not say so: return a copy
+                 * marked dependent so viability checks defer the
+                 * conversion until instantiation. */
+                Type* bound = cxx_parser_value_type("this");
+                if (bound && bound->kind == TYPE_PTR && bound->base) {
+                    if (active_template) {
+                        Type* pointee =
+                            ast_arena_alloc(sizeof(*pointee));
+                        *pointee = *bound->base;
+                        pointee->cxx_dependent = true;
+                        return type_ptr(pointee);
+                    }
+                    return bound;
+                }
+                if (active_template) {
+                    Type* pointee = ast_arena_alloc(sizeof(*pointee));
+                    *pointee = *active_class->type;
+                    pointee->cxx_dependent = true;
+                    return type_ptr(pointee);
+                }
+                return type_ptr(active_class->type);
+            }
             if (expression->ident_decl && expression->ident_decl->type) {
                 return expression->ident_decl->type;
             }
@@ -2000,6 +2344,32 @@ static Type* cxx_parser_expression_type(Expr* expression) {
                      (tail && expression->ident_name &&
                       strcmp(tail, expression->ident_name) == 0))) {
                     return declaration->type;
+                }
+            }
+            /* A bare identifier naming a data member of the enclosing
+             * class is an implicit `this->` access; its type is the
+             * field's recorded type — inside a class template, a type
+             * expressed in the pattern's parameters.  A value binding
+             * (a local or a parameter) shadows the member, so fall back
+             * to the member only when no binding exists. */
+            if (active_class && expression->ident_name &&
+                !cxx_parser_find_value_binding(expression->ident_name)) {
+                for (CxxClass* scope = active_class; scope;
+                     scope = scope->enclosing_class) {
+                    left = cxx_parser_class_member_type(
+                        scope, expression->ident_name, 0u);
+                    if (left) {
+                        /* A bare member name is an implicit `this->`
+                         * access: inside a const method the member has
+                         * the correspondingly qualified type. */
+                        Type* this_type = cxx_parser_value_type("this");
+                        Type* object = this_type &&
+                                this_type->kind == TYPE_PTR
+                            ? this_type->base : NULL;
+                        return cxx_parser_qualified_member_type(
+                            left, object && object->is_const,
+                            object && object->is_volatile);
+                    }
                 }
             }
             return NULL;
@@ -2026,7 +2396,43 @@ static Type* cxx_parser_expression_type(Expr* expression) {
             while (left && left->kind == TYPE_PTR && left->is_reference) {
                 left = left->base;
             }
-            return left && left->kind == TYPE_PTR ? left->base : NULL;
+            if (left && left->kind == TYPE_PTR) return left->base;
+            if (left && (left->kind == TYPE_STRUCT ||
+                         left->kind == TYPE_UNION)) {
+                /* Dereferencing an object of class type calls its
+                 * operator*: `*v` where v is an iterator object (or a
+                 * reference to one, unwrapped above) has that
+                 * operator's return type.  Without this, a decltype
+                 * operand such as decltype(*v) in a trailing return
+                 * type cannot be evaluated at instantiation. */
+                for (TypeMethod* method = left->methods; method;
+                     method = method->next) {
+                    if (method->name &&
+                        strcmp(method->name, "operator*") == 0) {
+                        return method->function_decl &&
+                                   method->function_decl->type
+                            ? method->function_decl->type->ret_type
+                            : method->return_type;
+                    }
+                }
+                if (left->cxx_class) {
+                    for (struct CxxMember* member = left->cxx_class->members;
+                         member; member = member->next) {
+                        CxxMethod* method = member->method;
+                        if (method && !method->is_static && method->decl &&
+                            method->decl->type &&
+                            method->decl->type->kind == TYPE_FUNC &&
+                            ((method->decl->name &&
+                              strcmp(method->decl->name, "operator*") == 0) ||
+                             (method->source_name &&
+                              strcmp(method->source_name, "operator*") ==
+                                  0))) {
+                            return method->decl->type->ret_type;
+                        }
+                    }
+                }
+            }
+            return NULL;
 
         case EXPR_INDEX:
             left = cxx_parser_expression_type(expression->index_base);
@@ -2034,17 +2440,32 @@ static Type* cxx_parser_expression_type(Expr* expression) {
             return left && left->kind == TYPE_PTR ? left->base : NULL;
 
         case EXPR_MEMBER:
-        case EXPR_PTR_MEMBER:
+        case EXPR_PTR_MEMBER: {
+            bool object_is_const;
+            bool object_is_volatile;
             left = cxx_parser_expression_type(expression->member_base);
+            /* A member access through an lvalue/rvalue reference names a
+             * member of the referred-to class: `other.first` where `other`
+             * is `pair&&` must find pair's fields, which live on the base
+             * type, not on the reference (TYPE_PTR) wrapper. */
+            left = type_remove_reference(left);
             if (expression->kind == EXPR_PTR_MEMBER && left &&
                 left->kind == TYPE_PTR) {
                 left = left->base;
             }
+            /* A member access on a cv-qualified object yields a member
+             * of the correspondingly qualified type (`this->v_` inside a
+             * const method has type `const int`); without the qualifier,
+             * template deduction from `&v_` deduces a non-const pointee
+             * and the instance is not viable for the actual argument. */
+            object_is_const = left && left->is_const;
+            object_is_volatile = left && left->is_volatile;
             for (TypeField* field = left ? left->fields : NULL;
                  field; field = field->next) {
                 if (field->name && expression->member_name &&
                     strcmp(field->name, expression->member_name) == 0) {
-                    return field->type;
+                    return cxx_parser_qualified_member_type(
+                        field->type, object_is_const, object_is_volatile);
                 }
             }
             for (TypeMethod* method = left ? left->methods : NULL;
@@ -2057,7 +2478,53 @@ static Type* cxx_parser_expression_type(Expr* expression) {
                         : type_func(method->return_type, NULL, false);
                 }
             }
+            /* C++ class members live on the CxxClass, not in the Type's
+             * field list: `other.first` on a class-template specialization
+             * must find the member's (substituted) declared type here. */
+            if (left && left->cxx_class) {
+                /* Data members are recorded as class fields.  This also
+                 * covers the injected class name inside a class template's
+                 * own definition, where the base type is the pattern class
+                 * itself and the field types are the pattern types. */
+                for (TypeParam* field = left->cxx_class->fields;
+                     field; field = field->next) {
+                    if (field->name && field->type &&
+                        expression->member_name &&
+                        strcmp(field->name, expression->member_name) == 0) {
+                        return cxx_parser_qualified_member_type(
+                            field->type, object_is_const,
+                            object_is_volatile);
+                    }
+                }
+                for (struct CxxMember* member = left->cxx_class->members;
+                     member; member = member->next) {
+                    if (member->decl && member->decl->name &&
+                        member->decl->type && expression->member_name &&
+                        strcmp(member->decl->name,
+                               expression->member_name) == 0) {
+                        return member->decl->kind == DECL_VAR
+                            ? cxx_parser_qualified_member_type(
+                                  member->decl->type, object_is_const,
+                                  object_is_volatile)
+                            : member->decl->type;
+                    }
+                }
+            }
+            /* A dependent class-template specialization Type carries no
+             * CxxClass until instantiation.  Its members are those of the
+             * pattern class with the member type substituted by the
+             * specialization's own arguments: `b.v` for `box<A>` has the
+             * pattern member type `A` already substituted by `A`. */
+            {
+                Type* pattern_type = cxx_pattern_member_type(
+                    left, expression->member_name);
+                if (pattern_type) {
+                    return cxx_parser_qualified_member_type(
+                        pattern_type, object_is_const, object_is_volatile);
+                }
+            }
             return NULL;
+        }
 
         case EXPR_CXX_MEMBER_PTR_DOT:
         case EXPR_CXX_MEMBER_PTR_ARROW:
@@ -2497,6 +2964,12 @@ static bool cxx_out_of_class_member_template_definition_starts(void);
 static bool cxx_out_of_class_conversion_member_template_definition_starts(
     void);
 static bool cxx_qualified_conversion_definition_starts(void);
+static bool cxx_qualified_constructor_definition_starts(void);
+static bool cxx_specialization_member_is_value(
+    CxxTemplate* owner_template, CxxClass* owner_class,
+    const char* member_name);
+Stmt* rcc_parse_cxx_qualified_constructor_definition(
+    bool is_inline, bool is_constexpr, bool is_consteval, SourceLoc loc);
 Stmt* rcc_parse_cxx_qualified_conversion_definition(
     bool is_inline, bool is_constexpr, bool is_consteval, SourceLoc loc);
 static CxxMethod* substitute_template_method(
@@ -4807,6 +5280,10 @@ static void cxx_bind_template_constant_address_argument(Expr* expression) {
 static bool cxx_template_non_type_constant_value_impl(
     const Expr* expression, int64_t* value_out);
 
+static bool eval_template_integer_expression(
+    Expr* expression, CxxTemplate* tmpl, const int64_t* values,
+    const bool* value_present, int64_t* result);
+
 static bool cxx_template_non_type_constant_value(
     const Expr* expression, int64_t* value_out) {
     bool saved_private_record;
@@ -4853,6 +5330,19 @@ static bool cxx_template_non_type_constant_value_impl(
     if (cxx_expr_is_nullptr_constant(expression)) {
         *value_out = 0;
         return true;
+    }
+    if (expression->kind == EXPR_CALL && expression->cxx_concept_template) {
+        /* A concept-id is a constant expression of type bool and is a
+         * legitimate non-type template argument (for example
+         * `integral_constant<bool, boolean_testable<...>>` in libcxx's
+         * <concepts>).  Evaluate it with the template integer evaluator,
+         * which knows how to substitute and check concept constraints. */
+        Expr* mutable_expression = (Expr*)expression;
+        if (eval_template_integer_expression(
+                mutable_expression, mutable_expression->cxx_template_context,
+                NULL, NULL, value_out)) {
+            return true;
+        }
     }
     if (expression->kind == EXPR_IDENT) {
         Decl* declaration = expression->ident_decl;
@@ -5007,6 +5497,23 @@ static bool cxx_template_non_type_constant_value_impl(
         }
         return true;
     }
+    {
+        /* A call to a constexpr function (for example a static member
+         * function used as a non-type argument, as in
+         * `integral_constant<bool, traits::fits_inline()>`) is an
+         * integer constant expression even though the parser's own
+         * evaluator does not execute function bodies.  The semantic
+         * constexpr evaluator does; ask it before giving up.  It runs
+         * with no template bindings, so dependent expressions still
+         * fail here and take the caller's dependence path. */
+        uint64_t bits;
+        bool is_unsigned;
+        if (rcc_sema_eval_constexpr_integer_value(
+                (Expr*)expression, &bits, &is_unsigned)) {
+            *value_out = (int64_t)bits;
+            return true;
+        }
+    }
     return false;
 }
 
@@ -5125,16 +5632,19 @@ static CxxClass* find_class(const char* qualified_name);
  * them as an optional requires-clause wrapper. */
 static Expr* parse_cxx_requires_clause_expression(void) {
     Expr* constraint;
-    bool parenthesized = false;
 
     if (check(TOK_LPAREN)) {
         constraint = rcc_parse_cxx_fold_expression();
         if (constraint) return constraint;
-        parenthesized = match(TOK_LPAREN);
     }
-    constraint = parse_logical_or_expression();
-    if (parenthesized) {
-        expect(TOK_RPAREN, ") after requires-clause");
+    /* A parenthesized primary is handled by the ordinary expression
+     * parser; consuming the parenthesis here would end the clause early
+     * and strand a following `&&`/`||` continuation (for example
+     * `requires (!C<T, U>) && requires(const T& l) { ... }`). */
+    {
+        bool previous = rcc_parser_set_cxx_constraint_clause(true);
+        constraint = parse_logical_or_expression();
+        rcc_parser_set_cxx_constraint_clause(previous);
     }
     return constraint;
 }
@@ -6886,18 +7396,7 @@ static CxxFriendAccess* cxx_find_friend_function_access(
         ? active_template : NULL;
     Type* function_type = NULL;
     if (!ns || !name) return existing;
-    if (!current_template) {
-        for (DeclList* declaration = ns->decls; declaration;
-             declaration = declaration->next) {
-            Decl* candidate = declaration->decl;
-            if (candidate && candidate->func_friend_access &&
-                cxx_friend_function_signature_matches(
-                    ns, candidate, name, return_type, parameters)) {
-                existing = cxx_merge_friend_access(
-                    existing, candidate->func_friend_access);
-            }
-        }
-    } else {
+    if (current_template) {
         function_type = cxx_lambda_function_type(return_type, parameters);
         for (DeclList* parameter = parameters; parameter;
              parameter = parameter->next) {
@@ -6907,19 +7406,39 @@ static CxxFriendAccess* cxx_find_friend_function_access(
             }
         }
     }
-    for (int index = 0; index < ns->template_count; ++index) {
-        CxxTemplate* candidate = ns->templates[index];
-        if (candidate && candidate->kind == TMPL_FUNCTION &&
-            candidate->friend_access && candidate->func_def &&
-            (current_template
-                 ? cxx_function_template_friend_signature_matches(
-                       candidate, current_template, name, function_type,
-                       parameters, is_consteval, noexcept_expression)
-                 : cxx_friend_function_signature_matches(
-                       ns, candidate->func_def, name, return_type,
-                       parameters))) {
-            existing = cxx_merge_friend_access(existing,
-                                               candidate->friend_access);
+    /* A friend declaration with a qualified name (`friend int
+     * detail::try_start_thread(...)` inside std::thread) registers the
+     * befriended template in the lexically enclosing namespace, while
+     * its definition is written inside the named nested namespace.
+     * Search the enclosing namespace chain so the definition still
+     * finds the grant; signature matching keeps the walk precise. */
+    for (CxxNamespace* scope = ns; scope; scope = scope->parent) {
+        if (!current_template) {
+            for (DeclList* declaration = scope->decls; declaration;
+                 declaration = declaration->next) {
+                Decl* candidate = declaration->decl;
+                if (candidate && candidate->func_friend_access &&
+                    cxx_friend_function_signature_matches(
+                        scope, candidate, name, return_type, parameters)) {
+                    existing = cxx_merge_friend_access(
+                        existing, candidate->func_friend_access);
+                }
+            }
+        }
+        for (int index = 0; index < scope->template_count; ++index) {
+            CxxTemplate* candidate = scope->templates[index];
+            if (candidate && candidate->kind == TMPL_FUNCTION &&
+                candidate->friend_access && candidate->func_def &&
+                (current_template
+                     ? cxx_function_template_friend_signature_matches(
+                           candidate, current_template, name, function_type,
+                           parameters, is_consteval, noexcept_expression)
+                     : cxx_friend_function_signature_matches(
+                           scope, candidate->func_def, name, return_type,
+                           parameters))) {
+                existing = cxx_merge_friend_access(existing,
+                                                   candidate->friend_access);
+            }
         }
     }
     return existing;
@@ -6941,24 +7460,29 @@ static CxxFriendAccess* cxx_find_friend_function_type_access(
     CxxNamespace* ns, const char* name, Type* function_type,
     CxxFriendAccess* existing) {
     if (!ns || !name || !function_type) return existing;
-    for (DeclList* declaration = ns->decls; declaration;
-         declaration = declaration->next) {
-        Decl* candidate = declaration->decl;
-        if (candidate && candidate->func_friend_access &&
-            cxx_friend_function_type_matches(candidate, ns, name,
-                                             function_type)) {
-            existing = cxx_merge_friend_access(
-                existing, candidate->func_friend_access);
+    /* Same enclosing-chain walk as cxx_find_friend_function_access:
+     * qualified friend declarations register in the enclosing
+     * namespace, definitions live in the named nested one. */
+    for (CxxNamespace* scope = ns; scope; scope = scope->parent) {
+        for (DeclList* declaration = scope->decls; declaration;
+             declaration = declaration->next) {
+            Decl* candidate = declaration->decl;
+            if (candidate && candidate->func_friend_access &&
+                cxx_friend_function_type_matches(candidate, scope, name,
+                                                 function_type)) {
+                existing = cxx_merge_friend_access(
+                    existing, candidate->func_friend_access);
+            }
         }
-    }
-    for (int index = 0; index < ns->template_count; ++index) {
-        CxxTemplate* candidate = ns->templates[index];
-        if (candidate && candidate->kind == TMPL_FUNCTION &&
-            candidate->friend_access && candidate->func_def &&
-            cxx_friend_function_type_matches(candidate->func_def, ns, name,
-                                             function_type)) {
-            existing = cxx_merge_friend_access(existing,
-                                               candidate->friend_access);
+        for (int index = 0; index < scope->template_count; ++index) {
+            CxxTemplate* candidate = scope->templates[index];
+            if (candidate && candidate->kind == TMPL_FUNCTION &&
+                candidate->friend_access && candidate->func_def &&
+                cxx_friend_function_type_matches(candidate->func_def, scope,
+                                                 name, function_type)) {
+                existing = cxx_merge_friend_access(existing,
+                                                   candidate->friend_access);
+            }
         }
     }
     return existing;
@@ -7164,6 +7688,8 @@ static Type* parse_cxx_concept_template_argument(
 static bool cxx_variable_template_specialization_starts(void) {
     Token* candidate;
     Token* declaration = parser.cur;
+    int paren_depth = 0;
+    int bracket_depth = 0;
     if (declaration && (declaration->type == TOK_TEMPLATE ||
                         declaration->type == TOK_CLASS ||
                         declaration->type == TOK_STRUCT ||
@@ -7173,6 +7699,33 @@ static bool cxx_variable_template_specialization_starts(void) {
     for (candidate = parser.cur; candidate; candidate = candidate->next) {
         Token* token;
         int angle_depth = 0;
+        /* Only the declaration's own surface can hold the specialized
+         * variable's template-id: a template-id nested inside a
+         * parenthesized group (a noexcept operand, a decltype, a
+         * parenthesized declarator) belongs to some other construct,
+         * and the first surface-level `(` opens a function declarator,
+         * after which no variable declarator can follow.  Without this
+         * gating the scan dived into `noexcept(... make_index_sequence
+         * <...>{} ...)` in a function template's declarator and claimed
+         * the function as a variable-template specialization. */
+        if (candidate->type == TOK_LPAREN) {
+            if (paren_depth == 0 && bracket_depth == 0) return false;
+            ++paren_depth;
+            continue;
+        }
+        if (candidate->type == TOK_RPAREN) {
+            if (paren_depth > 0) --paren_depth;
+            continue;
+        }
+        if (candidate->type == TOK_LBRACKET) {
+            ++bracket_depth;
+            continue;
+        }
+        if (candidate->type == TOK_RBRACKET) {
+            if (bracket_depth > 0) --bracket_depth;
+            continue;
+        }
+        if (paren_depth != 0 || bracket_depth != 0) continue;
         /* A template-id after a trailing-return arrow or in a trailing
          * function requires-clause belongs to the completed function
          * declarator, not a variable-template declarator. */
@@ -7458,6 +8011,15 @@ static bool cxx_template_variable_starts(void) {
         return false;
     }
     for (; token; token = token->next) {
+        if (parentheses == 0 && brackets == 0 &&
+            token->type == TOK_OPERATOR && token->next) {
+            /* An operator-function-id is not a variable boundary: the
+             * `=` of `operator=` (likewise the brackets of `operator[]`)
+             * belongs to the name, so skip the operator symbol token
+             * that follows the keyword. */
+            token = token->next;
+            continue;
+        }
         if (parentheses == 0 && brackets == 0) {
             if (token->type == TOK_ASSIGN || token->type == TOK_LBRACE ||
                 token->type == TOK_SEMICOLON) {
@@ -7672,6 +8234,18 @@ static const char* parse_qualified_name(void) {
 
     while (match(TOK_SCOPE)) {
         cxx_qualified_name_append(&buffer, &capacity, &length, "::");
+        if (check(TOK_OPERATOR)) {
+            /* An operator-function-id as the final segment, as in
+             * `&F::operator()` inside a decltype in a deduction guide:
+             * the segment is the operator name, not an identifier. */
+            const char* operator_name =
+                rcc_parse_cxx_operator_member_name();
+            if (operator_name) {
+                cxx_qualified_name_append(&buffer, &capacity, &length,
+                                          operator_name);
+                continue;
+            }
+        }
         if (!check(TOK_IDENT)) {
             rcc_error(peek()->loc, "expected identifier after ::");
             break;
@@ -8373,9 +8947,37 @@ static Type* parse_cxx_requires_type(SourceLoc loc) {
                   "requires-expression type requirement expects a qualified type");
         return NULL;
     }
-    if (check(TOK_IDENT) && parser.cur->next &&
-        parser.cur->next->type == TOK_LT) {
+    {
+        /* The owner may be a template-id, unqualified (`box<T>::type`)
+         * or namespace-qualified (`detail::first<tuple<L...>>::type`):
+         * detect a `<` after the final name segment. */
+        bool template_id_owner = false;
+        if (check(TOK_IDENT) && parser.cur->next &&
+            parser.cur->next->type == TOK_LT) {
+            template_id_owner = true;
+        } else {
+            Token* scan = parser.cur;
+            if (scan && scan->type == TOK_SCOPE) scan = scan->next;
+            while (scan && scan->type == TOK_IDENT && scan->next &&
+                   scan->next->type == TOK_SCOPE && scan->next->next &&
+                   scan->next->next->type == TOK_IDENT) {
+                scan = scan->next->next;
+            }
+            if (scan && scan->type == TOK_IDENT && scan->next &&
+                scan->next->type == TOK_LT) {
+                template_id_owner = true;
+            }
+        }
+        if (!template_id_owner) goto requires_plain_type;
+    }
+    {
         owner_type = parse_cxx_type_spec();
+        if (!check(TOK_SCOPE)) {
+            /* A type requirement may name a complete type-id by itself,
+             * most commonly an alias template specialization such as
+             * `typename iter_difference_t<I>;` — no nested name follows. */
+            return owner_type;
+        }
         owner = owner_type ? owner_type->cxx_class : NULL;
         if (!owner && owner_type && owner_type->cxx_template &&
             owner_type->cxx_template->kind == TMPL_CLASS) {
@@ -8392,7 +8994,10 @@ static Type* parse_cxx_requires_type(SourceLoc loc) {
                          NULL, NULL)) {
             return resolved_type;
         }
-    } else {
+        goto requires_dependent_done;
+    }
+    if (0) {
+    requires_plain_type:;
         char* owner_buffer;
         size_t owner_length;
         separator = NULL;
@@ -8415,6 +9020,13 @@ static Type* parse_cxx_requires_type(SourceLoc loc) {
             }
         }
         if (!path || !*path) {
+            /* A type requirement may also name a plain (non-nested) type:
+             * `typename some_type;` requires that the name denotes a
+             * valid type. */
+            Type* plain_type = rcc_parser_lookup_type(qualified);
+            CxxClass* plain_class = plain_type ? NULL : find_class(qualified);
+            if (plain_type) return plain_type;
+            if (plain_class) return plain_class->type;
             rcc_error(loc,
                       "requires-expression type requirement expects a nested type");
             return NULL;
@@ -8426,6 +9038,7 @@ static Type* parse_cxx_requires_type(SourceLoc loc) {
         }
     }
 
+requires_dependent_done:;
     dependent = owner_type ? ast_arena_alloc(sizeof(*dependent))
                           : type_struct(qualified);
     if (owner_type) *dependent = *owner_type;
@@ -8576,6 +9189,22 @@ static void skip_cxx_template_arguments(void) {
     }
 }
 
+static bool cxx_is_standard_literal_suffix(const char* suffix) {
+    /* Suffixes the standard library itself defines (string: s, sv;
+     * chrono: h, min, s, ms, us, ns, d, y; complex: i, if, il) do not
+     * begin with '_' yet are valid literal-operator suffixes. */
+    static const char* const standard_suffixes[] = {
+        "s", "sv", "h", "min", "ms", "us", "ns", "d", "y", "i", "if", "il",
+    };
+    if (!suffix) return false;
+    for (size_t index = 0;
+         index < sizeof(standard_suffixes) / sizeof(standard_suffixes[0]);
+         ++index) {
+        if (strcmp(suffix, standard_suffixes[index]) == 0) return true;
+    }
+    return false;
+}
+
 static const char* parse_operator_name(void) {
     TokenType operation;
     if (check(TOK_STRING_LIT)) {
@@ -8583,7 +9212,9 @@ static const char* parse_operator_name(void) {
         Token* suffix = expect(TOK_IDENT, "user-defined literal suffix");
         if (!quote || !quote->value.str_val ||
             strcmp(quote->value.str_val, "") != 0 || !suffix ||
-            !suffix->value.str_val || suffix->value.str_val[0] != '_') {
+            !suffix->value.str_val ||
+            (suffix->value.str_val[0] != '_' &&
+             !cxx_is_standard_literal_suffix(suffix->value.str_val))) {
             rcc_error(quote ? quote->loc : peek()->loc,
                       "user-defined literal operator requires an empty string and a suffix beginning with '_'");
             return rcc_intern("operator\"\"_invalid");
@@ -8744,6 +9375,62 @@ static const char* parse_operator_name(void) {
     }
 }
 
+/* An explicitly qualified member operator call, `p.operator->()` or
+ * `q->operator int()`: the member name after `.`/`->` is an operator
+ * name, parsed with the same routine as operator declarations so the
+ * spelling matches the method's declared name. */
+const char* rcc_parse_cxx_operator_member_name(void) {
+    if (!match(TOK_OPERATOR)) return NULL;
+    return parse_operator_name();
+}
+
+/* An unqualified operator call inside a member function, as in
+ * `&(operator*())`: the operator name denotes a member of the enclosing
+ * class, called on `this`.  Outside a class context the tokens are
+ * restored and NULL is returned, leaving other parses untouched. */
+Expr* rcc_parse_cxx_operator_call_expression(void) {
+    Token* saved_cur = parser.cur;
+    Token* saved_prev = parser.prev;
+    const char* operator_name;
+    Expr* self;
+    if (!active_class) return NULL;
+    operator_name = rcc_parse_cxx_operator_member_name();
+    if (!operator_name) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    self = expr_ident("this", saved_cur->loc);
+    return expr_member(self, operator_name, saved_cur->loc);
+}
+
+/* An operator-function-id denoting a namespace-scope (usually global)
+ * operator function: `operator new(n)`, `::operator delete(p)`,
+ * `::operator==(a, b)`.  The declaration side registers these under the
+ * same interned spelling parse_operator_name produces, so the designator
+ * is an ordinary identifier expression and the normal call/overload
+ * machinery resolves it.  Transactional: any other shape restores the
+ * tokens and returns NULL. */
+Expr* rcc_parse_cxx_operator_function_id(void) {
+    Token* saved_cur = parser.cur;
+    Token* saved_prev = parser.prev;
+    SourceLoc loc = peek()->loc;
+    const char* operator_name;
+    (void)match(TOK_SCOPE);
+    if (!match(TOK_OPERATOR)) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    operator_name = parse_operator_name();
+    if (!operator_name) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    return expr_ident(operator_name, loc);
+}
+
 static bool cxx_using_operator_name_starts(void) {
     switch (peek()->type) {
         case TOK_STRING_LIT:
@@ -8848,7 +9535,9 @@ Stmt* rcc_parse_cxx_operator_declaration(Type* return_type,
             first->kind == TYPE_CHAR;
         bool string_form = params && params->next && !params->next->next &&
             first && second && first->kind == TYPE_PTR && first->base &&
-            first->base->kind == TYPE_CHAR && type_is_integer(second) &&
+            (first->base->kind == TYPE_CHAR || first->base->is_wchar ||
+             first->base->is_char16 || first->base->is_char32 ||
+             first->base->is_char8) && type_is_integer(second) &&
             second->is_unsigned && second->size ==
                 (g_opts.target_arch == ARCH_X64 ? 8 : 4);
         if (!integer_form && !floating_form && !character_form &&
@@ -9122,7 +9811,11 @@ static bool cxx_implicit_default_subobject_supported(Type* type,
             if (!field->is_static &&
                 (!field->type || field->initializer || field->is_bitfield ||
                  field->type->is_const || field->type->is_reference ||
-                 field->type->is_atomic || !type_is_scalar(field->type))) {
+                 field->type->is_atomic ||
+                 !(type_is_scalar(field->type) ||
+                   (field->type->kind == TYPE_ARRAY &&
+                    cxx_implicit_default_subobject_supported(
+                        field->type, depth + 1u))))) {
                 return false;
             }
         }
@@ -9226,7 +9919,10 @@ static unsigned cxx_constructor_required_parameter_count(
         } else {
             break;
         }
-        declaration = declaration->next;
+        /* The declaration list can be shorter than the type parameter
+         * list (for example for a copied inherited constructor); the
+         * remaining parameters simply have no recorded default. */
+        if (declaration) declaration = declaration->next;
     }
     return required;
 }
@@ -9581,6 +10277,74 @@ static bool cxx_using_name_matches_base(const char* using_base,
     return false;
 }
 
+/* A using-declaration may name its base through a type alias declared in
+ * the derived class (`using base = __detail::__atomic_base<T>;` followed
+ * by `using base::base;`): the recorded base name is then the alias
+ * spelling, which never equals the base class's own name.  Resolve the
+ * recorded name through the class's type aliases (an instance consults
+ * its pattern when it has no alias of its own) and through any recorded
+ * dependent base type, and compare the resolved type with the candidate
+ * base by class identity or type compatibility. */
+static bool cxx_using_base_name_resolves_to(CxxClass* derived,
+                                            const char* using_base,
+                                            Type* base_type_pattern,
+                                            CxxClass* base) {
+    Type* derived_base_pattern = NULL;
+    CxxTypeAlias* alias;
+    Type* alias_type;
+    if (!derived || !using_base || !base) return false;
+    if (cxx_using_name_matches_base(using_base, base)) return true;
+    for (int index = 0; index < derived->base_count; ++index) {
+        if (derived->bases[index].base == base) {
+            derived_base_pattern = derived->bases[index].type_pattern;
+            break;
+        }
+    }
+    if (base_type_pattern) {
+        if (base_type_pattern->cxx_class == base) return true;
+        if (derived_base_pattern &&
+            type_is_compatible(base_type_pattern, derived_base_pattern)) {
+            return true;
+        }
+    }
+    alias = cxx_class_find_type_alias(derived, using_base);
+    if (!alias && derived->templ && derived->templ->templated_class &&
+        derived->templ->templated_class != derived) {
+        alias = cxx_class_find_type_alias(derived->templ->templated_class,
+                                          using_base);
+    }
+    if (!alias || !alias->type) return false;
+    alias_type = alias->type;
+    if (alias_type->cxx_class == base) return true;
+    if (derived_base_pattern &&
+        type_is_compatible(alias_type, derived_base_pattern)) return true;
+    if (base->type && type_is_compatible(alias_type, base->type)) return true;
+    /* A dependent alias target (the pattern's `__atomic_base<T>`) consulted
+     * for a concrete instance cannot be compared exactly; the alias names
+     * one specific specialization of the base's template. */
+    if (alias_type->cxx_dependent && alias_type->cxx_class &&
+        alias_type->cxx_class->templ && base->templ &&
+        alias_type->cxx_class->templ == base->templ) return true;
+    return false;
+}
+
+/* The member named by a using-declaration names the base's constructors
+ * when it is the base's own name; through an alias it is the alias
+ * spelling itself (`using base::base`), which resolves with the base. */
+static bool cxx_using_member_name_resolves_to(CxxClass* derived,
+                                              const char* using_base,
+                                              const char* member_name,
+                                              Type* base_type_pattern,
+                                              CxxClass* base) {
+    if (!member_name || !base) return false;
+    if (cxx_using_name_matches_base(member_name, base)) return true;
+    if (using_base && strcmp(member_name, using_base) == 0) {
+        return cxx_using_base_name_resolves_to(derived, using_base,
+                                               base_type_pattern, base);
+    }
+    return false;
+}
+
 static bool cxx_constructor_parameter_lists_match(
     const CxxConstructorInfo* left, const CxxConstructorInfo* right) {
     TypeParam* left_parameter = left ? left->parameters : NULL;
@@ -9861,6 +10625,32 @@ static CxxConstructorInfo* cxx_make_inherited_constructor(
     initializer->is_pack_expansion = false;
     initializer->has_inherited_base_layout = false;
     initializer->next = NULL;
+    {
+        /* A base constructor may declare unnamed parameters (for example
+         * libcxx's `coroutine_handle(decltype(nullptr))`).  The inherited
+         * constructor forwards every parameter by name, so give an unnamed
+         * parameter a synthesized internal name first.  The parameter list
+         * is shared with the source method, and a synthesized name is
+         * harmless there: an unnamed parameter cannot be referenced by the
+         * source body either. */
+        TypeParam* type_parameter = source->parameters;
+        int parameter_index = 0;
+        for (parameter = source->method->decl->func_params;
+             parameter; parameter = parameter->next) {
+            if (!parameter->decl) return NULL;
+            if (!parameter->decl->name) {
+                char synthesized[64];
+                snprintf(synthesized, sizeof(synthesized),
+                         "__rcc_inherited_param_%d", parameter_index);
+                parameter->decl->name = rcc_intern(synthesized);
+                if (type_parameter && !type_parameter->name) {
+                    type_parameter->name = parameter->decl->name;
+                }
+            }
+            if (type_parameter) type_parameter = type_parameter->next;
+            ++parameter_index;
+        }
+    }
     for (parameter = source->method->decl->func_params;
          parameter; parameter = parameter->next) {
         if (!parameter->decl || !parameter->decl->name) return NULL;
@@ -9892,10 +10682,17 @@ static void cxx_materialize_inherited_constructors(CxxClass* cls) {
         for (int base_index = 0; base_index < cls->base_count;
              ++base_index) {
             CxxClass* base = cls->bases[base_index].base;
-            if (!base || !cxx_using_name_matches_base(
+            if (!base || !cxx_using_base_name_resolves_to(
+                             cls,
                              cls->using_base_members[using_index].base_name,
+                             cls->using_base_members[using_index]
+                                 .base_type_pattern,
                              base) ||
-                !cxx_using_name_matches_base(member_name, base)) {
+                !cxx_using_member_name_resolves_to(
+                    cls, cls->using_base_members[using_index].base_name,
+                    member_name,
+                    cls->using_base_members[using_index].base_type_pattern,
+                    base)) {
                 continue;
             }
             names_constructor = true;
@@ -9952,9 +10749,15 @@ static void cxx_materialize_inherited_constructors(CxxClass* cls) {
         if (!base || cls->bases[base_index].access != ACCESS_PUBLIC) continue;
         for (int index = 0; index < cls->using_base_member_count; ++index) {
             const char* member_name = cls->using_base_members[index].member_name;
-            if (cxx_using_name_matches_base(
-                    cls->using_base_members[index].base_name, base) &&
-                cxx_using_name_matches_base(member_name, base)) {
+            if (cxx_using_base_name_resolves_to(
+                    cls, cls->using_base_members[index].base_name,
+                    cls->using_base_members[index].base_type_pattern,
+                    base) &&
+                cxx_using_member_name_resolves_to(
+                    cls, cls->using_base_members[index].base_name,
+                    member_name,
+                    cls->using_base_members[index].base_type_pattern,
+                    base)) {
                 inherited = true;
                 break;
             }
@@ -10015,6 +10818,36 @@ static CxxConstructorInitializer* cxx_find_constructor_initializer(
  * constructor overload and concrete subobject offset are known.  Virtual
  * bases use the most-derived fixed layout offset; their pointer conversions
  * use the runtime vbtable after construction. */
+static Type* cxx_constructor_value_type(Type* type);
+
+/* A member initializer with a single argument of the member's own class
+ * type copy-initializes the member through the implicit copy constructor
+ * when the class is trivially copyable.  No CxxConstructorInfo record
+ * exists for the implicit copy constructor; the memberwise copy is
+ * selected again in semantic analysis and lowered as a plain copy, so
+ * the parser accepts the initializer with no constructor attached. */
+static bool cxx_member_initializer_is_memberwise_copy(
+    Type* member_type, ExprList* arguments) {
+    Expr* argument;
+    Type* source_type;
+    if (!member_type || member_type->kind != TYPE_STRUCT ||
+        !member_type->cxx_class ||
+        !rcc_sema_cxx_trivially_copyable(member_type)) {
+        return false;
+    }
+    if (!arguments || arguments->next ||
+        arguments->designator_kind != INIT_DESIGNATOR_NONE ||
+        !arguments->expr) {
+        return false;
+    }
+    argument = arguments->expr;
+    source_type = cxx_parser_expression_type(argument);
+    if (!source_type) source_type = argument->type;
+    source_type = cxx_constructor_value_type(source_type);
+    if (!source_type) return false;
+    return type_is_compatible(member_type, source_type);
+}
+
 static void complete_cxx_default_member_initializers(CxxClass* cls) {
     if (!cls || (!cls->has_field_initializer && cls->base_count == 0 &&
                  !cls->constructors)) return;
@@ -10031,7 +10864,14 @@ static void complete_cxx_default_member_initializers(CxxClass* cls) {
         for (CxxConstructorInitializer* item = constructor->initializers;
              item; item = item->next) {
             bool duplicate = false;
-            if (cxx_constructor_name_matches(cls, item->field)) {
+            /* An initializer already known to name a base class is never a
+             * delegating-constructor initializer, even when the base has
+             * the same name as the derived class (the standard pattern
+             * `handle<Promise> : handle<void>` with an inherited
+             * constructor, whose synthesized initializer names the base
+             * `handle`). */
+            if (!item->is_base_initializer &&
+                cxx_constructor_name_matches(cls, item->field)) {
                 int argument_count = cxx_constructor_argument_count(
                     item->arguments);
                 CxxConstructorInfo* target =
@@ -10068,7 +10908,14 @@ static void complete_cxx_default_member_initializers(CxxClass* cls) {
                     valid = false;
                     continue;
                 }
-                base_constructor = constructor->is_inherited
+                /* An inherited constructor copied by class-template
+                 * instantiation has its base-initializer constructor
+                 * cleared for re-resolution (see the instantiation copy);
+                 * resolve it against the concrete base then, exactly like
+                 * an ordinary constructor.  A directly materialized
+                 * inherited constructor keeps its recorded source. */
+                base_constructor = constructor->is_inherited &&
+                        item->constructor
                     ? item->constructor
                     : cxx_find_base_constructor(base, argument_count);
                 if ((!base_constructor && argument_count != 0) ||
@@ -10281,8 +11128,9 @@ static void complete_cxx_default_member_initializers(CxxClass* cls) {
                      !type->cxx_dependent &&
                      type->kind != TYPE_ARRAY &&
                      type->kind != TYPE_UNION) ||
-                    !cxx_constructor_dmi_value_is_lowerable(
-                        cls, field, type, field->initializer) ||
+                    (!cxx_constructor_dmi_value_is_lowerable(
+                         cls, field, type, field->initializer) &&
+                     !type->cxx_dependent) ||
                     ((type->kind == TYPE_ARRAY ||
                       type->kind == TYPE_UNION) && type->size > 512) ||
                     (type->kind != TYPE_ARRAY &&
@@ -10378,7 +11226,9 @@ static void complete_cxx_default_member_initializers(CxxClass* cls) {
                     constructor, field->type->cxx_class, item->arguments);
                 if (!item->constructor &&
                     !cxx_constructor_member_arguments_need_sema(
-                        constructor, item->arguments)) {
+                        constructor, item->arguments) &&
+                    !cxx_member_initializer_is_memberwise_copy(
+                        field->type, item->arguments)) {
                     valid = false;
                     break;
                 }
@@ -10409,9 +11259,12 @@ static bool cxx_class_uses_inherited_constructor(CxxClass* cls,
     if (!cls || !base) return false;
     for (int index = 0; index < cls->using_base_member_count; ++index) {
         const char* member_name = cls->using_base_members[index].member_name;
-        if (cxx_using_name_matches_base(
-                cls->using_base_members[index].base_name, base) &&
-            cxx_using_name_matches_base(member_name, base)) {
+        if (cxx_using_base_name_resolves_to(
+                cls, cls->using_base_members[index].base_name,
+                cls->using_base_members[index].base_type_pattern, base) &&
+            cxx_using_member_name_resolves_to(
+                cls, cls->using_base_members[index].base_name, member_name,
+                cls->using_base_members[index].base_type_pattern, base)) {
             return true;
         }
     }
@@ -10939,13 +11792,37 @@ static ParsedConstructorInitializer parse_ctor_initializer(void) {
         if (match(TOK_LPAREN)) {
             if (!check(TOK_RPAREN)) {
                 do {
-                    exprlist_append(&arguments,
-                                    parse_assignment_expression());
+                    /* A braced initializer as the whole argument, as in
+                     * `mtx_(PTHREAD_MUTEX_INITIALIZER)` where the macro
+                     * expands to `{ 0, 0, 0, 0 }`: parse it as an
+                     * initializer list rather than an expression. */
+                    Expr* argument = check(TOK_LBRACE)
+                        ? rcc_parser_parse_initializer()
+                        : parse_assignment_expression();
+                    if (match(TOK_ELLIPSIS)) {
+                        /* A pack expansion inside the argument list, as
+                         * in `first(get<I>(forward<T>(t))...)`: mark the
+                         * argument the same way the call-argument parser
+                         * does and flag the whole initializer. */
+                        is_pack_expansion = true;
+                        if (argument) {
+                            argument->cxx_pack_expansion = true;
+                            if (argument->kind == EXPR_IDENT &&
+                                argument->ident_name) {
+                                argument->cxx_pack_expansion_name =
+                                    argument->ident_name;
+                            } else {
+                                argument->cxx_pack_expansion_pattern =
+                                    argument;
+                            }
+                        }
+                    }
+                    exprlist_append(&arguments, argument);
                 } while (match(TOK_COMMA));
                 value = arguments ? arguments->expr : NULL;
             }
             expect(TOK_RPAREN, ")");
-            is_pack_expansion = match(TOK_ELLIPSIS);
+            is_pack_expansion = is_pack_expansion || match(TOK_ELLIPSIS);
         } else if (check(TOK_LBRACE)) {
             skip_balanced(TOK_LBRACE, TOK_RBRACE);
             is_pack_expansion = match(TOK_ELLIPSIS);
@@ -11466,6 +12343,215 @@ static Type* cxx_constructor_initializer_list_method_call_type(
     return selected->decl->type->ret_type;
 }
 
+/* A mem-initializer may call a static member function of the class being
+ * constructed (the sentinel-accessor idiom: `m_data(empty_sentinel())`).
+ * Such a call needs no object and no constructor parameter; it is
+ * lowerable when the named static method is a non-template member of the
+ * constructor's own class with no parameters, a body, and a scalar
+ * result convertible to the field type. */
+static bool cxx_constructor_static_member_call_is_lowerable(
+    CxxConstructorInfo* constructor, Expr* expression, Type* target_type) {
+    Expr* callee;
+    CxxClass* owner;
+    if (!constructor || !constructor->method ||
+        !constructor->method->owner || !expression ||
+        expression->kind != EXPR_CALL || expression->call_args ||
+        !(callee = expression->call_func) ||
+        callee->kind != EXPR_IDENT || !callee->ident_name) {
+        return false;
+    }
+    owner = constructor->method->owner;
+    for (struct CxxMember* member = owner->members; member;
+         member = member->next) {
+        CxxMethod* method = member->method;
+        Type* function_type;
+        if (!method || !member->is_static || method->member_template ||
+            method->is_deleted) {
+            continue;
+        }
+        if (!((method->source_name &&
+               strcmp(method->source_name, callee->ident_name) == 0) ||
+              (method->decl && method->decl->name &&
+               strcmp(method->decl->name, callee->ident_name) == 0))) {
+            continue;
+        }
+        function_type = method->decl ? method->decl->type : NULL;
+        /* Instance clones of class-template methods carry a deferred
+         * body rather than func_body until first use; that still counts
+         * as having a body for lowerability purposes. */
+        if (!method->decl || !method->decl->func_is_cxx_method ||
+            (!method->decl->func_body &&
+             !method->decl->func_template_body_deferred) ||
+            !function_type ||
+            function_type->kind != TYPE_FUNC ||
+            !cxx_constructor_function_has_no_parameters(function_type)) {
+            return false;
+        }
+        if (target_type &&
+            !cxx_constructor_scalar_conversion_supported(
+                function_type->ret_type, target_type)) {
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+/* A mem-initializer may also call a free function (the
+ * `resource_(get_default_resource())` idiom): the call needs no object,
+ * and it is lowerable when the callee resolves to a non-method function
+ * whose result is a scalar convertible to the field type and whose
+ * arguments are themselves lowerable mem-initializer expressions. */
+/* Find a namespace-scope variable by name: the symbol table first,
+ * then the declaration lists of the active namespace chain, the global
+ * namespace, and the translation unit's top-level declarations.  Used
+ * by the constant evaluator for identifiers recorded at parse time
+ * without a resolved declaration (for example an array bound inside a
+ * class definition). */
+Decl* rcc_parser_cxx_lookup_namespace_variable(const char* name) {
+    Symbol* symbol;
+    if (!name) return NULL;
+    symbol = g_symtab ? symtab_lookup(g_symtab, name) : NULL;
+    if (symbol && symbol->decl && symbol->decl->kind == DECL_VAR) {
+        return symbol->decl;
+    }
+    for (CxxNamespace* ns = active_namespace; ns; ns = ns->parent) {
+        for (DeclList* item = ns->decls; item; item = item->next) {
+            Decl* candidate = item->decl;
+            if (candidate && candidate->kind == DECL_VAR &&
+                candidate->name &&
+                cxx_decl_leaf_matches(candidate->name, name)) {
+                return candidate;
+            }
+        }
+    }
+    if (g_global_namespace) {
+        for (DeclList* item = g_global_namespace->decls; item;
+             item = item->next) {
+            Decl* candidate = item->decl;
+            if (candidate && candidate->kind == DECL_VAR &&
+                candidate->name &&
+                cxx_decl_leaf_matches(candidate->name, name)) {
+                return candidate;
+            }
+        }
+    }
+    if (active_ast) {
+        for (DeclList* item = active_ast->decls; item;
+             item = item->next) {
+            Decl* candidate = item->decl;
+            if (candidate && candidate->kind == DECL_VAR &&
+                candidate->name &&
+                cxx_decl_leaf_matches(candidate->name, name)) {
+                return candidate;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* The mem-initializer expressions recorded at parse time have no
+ * resolved callee declaration yet; find the free function a call names
+ * by searching the symbol table and the declaration lists of the
+ * enclosing namespaces of the class being constructed. */
+static Decl* cxx_constructor_free_function_declaration(
+    CxxConstructorInfo* constructor, Expr* callee) {
+    const char* name;
+    Symbol* symbol;
+    CxxClass* owner;
+    if (!callee || callee->kind != EXPR_IDENT || !callee->ident_name) {
+        return NULL;
+    }
+    if (callee->ident_decl) return callee->ident_decl;
+    name = callee->ident_name;
+    symbol = g_symtab ? symtab_lookup(g_symtab, name) : NULL;
+    if (symbol && symbol->decl && symbol->decl->kind == DECL_FUNC) {
+        return symbol->decl;
+    }
+    owner = constructor && constructor->method
+        ? constructor->method->owner : NULL;
+    for (CxxNamespace* ns = owner ? owner->ns : NULL; ns;
+         ns = ns->parent) {
+        for (DeclList* item = ns->decls; item; item = item->next) {
+            Decl* candidate = item->decl;
+            if (candidate && candidate->kind == DECL_FUNC &&
+                candidate->name &&
+                cxx_decl_leaf_matches(candidate->name, name)) {
+                return candidate;
+            }
+        }
+    }
+    if (g_global_namespace) {
+        for (DeclList* item = g_global_namespace->decls; item;
+             item = item->next) {
+            Decl* candidate = item->decl;
+            if (candidate && candidate->kind == DECL_FUNC &&
+                candidate->name &&
+                cxx_decl_leaf_matches(candidate->name, name)) {
+                return candidate;
+            }
+        }
+    }
+    if (active_ast) {
+        for (DeclList* item = active_ast->decls; item;
+             item = item->next) {
+            Decl* candidate = item->decl;
+            if (candidate && candidate->kind == DECL_FUNC &&
+                candidate->name &&
+                cxx_decl_leaf_matches(candidate->name, name)) {
+                return candidate;
+            }
+        }
+    }
+    return NULL;
+}
+
+static bool cxx_constructor_free_function_call_is_lowerable(
+    CxxConstructorInfo* constructor, Expr* expression, Type* target_type,
+    bool* parameter_used, unsigned parameter_count) {
+    Expr* callee;
+    Decl* declaration;
+    Type* function_type;
+    int parameter_total = 0;
+    int argument_total = 0;
+    if (!expression || expression->kind != EXPR_CALL ||
+        !(callee = expression->call_func) ||
+        callee->kind != EXPR_IDENT) {
+        return false;
+    }
+    declaration = cxx_constructor_free_function_declaration(
+        constructor, callee);
+    if (!declaration) return false;
+    if (declaration->kind != DECL_FUNC ||
+        declaration->func_is_cxx_method ||
+        declaration->func_is_cxx_constructor ||
+        declaration->func_is_cxx_destructor) {
+        return false;
+    }
+    function_type = declaration->type;
+    if (!function_type || function_type->kind != TYPE_FUNC) return false;
+    if (target_type &&
+        !cxx_constructor_scalar_conversion_supported(
+            function_type->ret_type, target_type)) {
+        return false;
+    }
+    for (TypeParam* parameter = function_type->params; parameter;
+         parameter = parameter->next) {
+        ++parameter_total;
+    }
+    for (ExprList* argument = expression->call_args; argument;
+         argument = argument->next) {
+        ++argument_total;
+        if (!argument->expr ||
+            !cxx_constructor_expression_is_lowerable(
+                constructor, argument->expr, NULL, parameter_used,
+                parameter_count)) {
+            return false;
+        }
+    }
+    return argument_total == parameter_total;
+}
+
 static bool cxx_constructor_expression_is_lowerable(
     CxxConstructorInfo* constructor, Expr* expression, Type* target_type,
     bool* parameter_used, unsigned parameter_count) {
@@ -11609,7 +12695,12 @@ static bool cxx_constructor_expression_is_lowerable(
         case EXPR_CALL:
             return cxx_constructor_initializer_list_method_call_type(
                        constructor, expression, target_type,
-                       parameter_used, parameter_count) != NULL;
+                       parameter_used, parameter_count) != NULL ||
+                   cxx_constructor_static_member_call_is_lowerable(
+                       constructor, expression, target_type) ||
+                   cxx_constructor_free_function_call_is_lowerable(
+                       constructor, expression, target_type,
+                       parameter_used, parameter_count);
         case EXPR_DEREF: {
             int index;
             TypeParam* parameter = constructor
@@ -11816,6 +12907,16 @@ static uint32_t lowerable_constructor_arity_mask(CxxClass* cls) {
                     field = field->next;
                     continue;
                 }
+                /* A member omitted from the mem-initializer list is
+                 * covered by its default member initializer when that
+                 * initializer is itself lowerable; the walk must not
+                 * demand a mem-initializer entry for it. */
+                if (field->initializer &&
+                    cxx_constructor_dmi_value_is_lowerable(
+                        cls, field, field->type, field->initializer)) {
+                    field = field->next;
+                    continue;
+                }
                 supported = false;
                 break;
             }
@@ -11916,13 +13017,24 @@ static uint32_t lowerable_constructor_arity_mask(CxxClass* cls) {
                         argument->expr->kind == EXPR_IDENT
                         ? cxx_constructor_parameter_index(
                             constructor, argument->expr->ident_name) : -1;
-                    if (used_index < 0 || !argument || argument->next ||
-                        !argument->expr ||
-                        used_index >= (int)arity) {
+                    if (used_index >= 0 && argument && !argument->next &&
+                        argument->expr && used_index < (int)arity) {
+                        parameter_used[used_index] = true;
+                    } else if (cxx_member_initializer_is_memberwise_copy(
+                                   field->type, initializer->arguments)) {
+                        /* The member is copy-initialized from a single
+                         * expression of the member's own class type: a
+                         * parameter, a member access, or a method call
+                         * on a parameter.  The copy is lowered
+                         * memberwise; conservatively treat every
+                         * parameter as used. */
+                        for (unsigned index = 0u; index < arity; ++index) {
+                            parameter_used[index] = true;
+                        }
+                    } else {
                         supported = false;
                         break;
                     }
-                    parameter_used[used_index] = true;
                 }
                 field = field->next;
                 initializer = initializer->next;
@@ -11951,7 +13063,24 @@ static uint32_t lowerable_constructor_arity_mask(CxxClass* cls) {
                     !initializer->arguments;
                 bool trivial_aggregate_value_init = empty_value_init &&
                     cxx_constructor_trivial_aggregate_type(field->type);
-                if ((!empty_value_init &&
+                /* A parenthesized or copy-form scalar initializer whose
+                 * single expression the general lowerability checker
+                 * accepts (a literal, a constant, or a call such as a
+                 * static member sentinel accessor) is just as lowerable
+                 * in a zero-parameter constructor as in any other; the
+                 * constant/static-address probes below only see the
+                 * stored value form and miss it. */
+                bool expression_lowerable =
+                    (initializer->value &&
+                     cxx_constructor_expression_is_lowerable(
+                         constructor, initializer->value, field->type,
+                         parameter_used, 0u)) ||
+                    (!initializer->value && initializer->arguments &&
+                     !initializer->arguments->next &&
+                     cxx_constructor_expression_is_lowerable(
+                         constructor, initializer->arguments->expr,
+                         field->type, parameter_used, 0u));
+                if ((!empty_value_init && !expression_lowerable &&
                      !cxx_constructor_scalar_constant(initializer->value) &&
                      !cxx_constructor_static_address(
                          constructor, initializer->value)) ||
@@ -13003,13 +14132,53 @@ static const char* cxx_compose_qualified_name(
     return rcc_intern(buffer);
 }
 
+/* The class component of a member's source name.  A class template
+ * specialization shares the primary template's plain name, so without a
+ * distinguishing suffix the static members of two explicit
+ * specializations (numeric_limits<bool> versus numeric_limits<char>)
+ * publish identical source names and collide as redefinitions.  Implicit
+ * instances already avoid this through their synthesized `.__instance`
+ * tags; specializations carry a template identity instead, so spell it
+ * with the same mangled-argument scheme those tags use. */
+static const char* cxx_class_source_component(CxxClass* cls) {
+    char* component = NULL;
+    size_t capacity = 0u;
+    size_t length = 0u;
+    if (!cls || !cls->name) return rcc_intern("");
+    if (!cls->template_identity_tmpl ||
+        cls->template_identity_arg_count <= 0) {
+        return cls->name;
+    }
+    cxx_arena_name_append(&component, &capacity, &length, cls->name);
+    for (int index = 0; index < cls->template_identity_arg_count; ++index) {
+        char value_buffer[32];
+        const char* spelled;
+        if (cls->template_identity_value_present &&
+            cls->template_identity_value_present[index]) {
+            snprintf(value_buffer, sizeof(value_buffer), "%lld",
+                     (long long)cls->template_identity_value_args[index]);
+            spelled = value_buffer;
+        } else if (cls->template_identity_args &&
+                   cls->template_identity_args[index]) {
+            spelled = cxx_mangle_type(cls->template_identity_args[index]);
+        } else {
+            spelled = "?";
+        }
+        cxx_arena_name_append(&component, &capacity, &length,
+                              index == 0 ? "." : "_");
+        cxx_arena_name_append(&component, &capacity, &length,
+                              spelled ? spelled : "?");
+    }
+    return rcc_intern(component ? component : cls->name);
+}
+
 static const char* cxx_class_method_source_name(CxxClass* cls,
                                                  const char* method_name,
                                                  SourceLoc loc) {
     if (!cls || !cls->name || !method_name) return rcc_intern("");
     return cxx_compose_qualified_name(
-        cxx_namespace_qualified_name(active_namespace), cls->name,
-        method_name, loc);
+        cxx_namespace_qualified_name(active_namespace),
+        cxx_class_source_component(cls), method_name, loc);
 }
 
 static const char* cxx_method_source_name(CxxMethod* method) {
@@ -14148,6 +15317,7 @@ static void register_class_static_fields(CxxClass* cls) {
             source_name, active_namespace, cls));
         declaration->name = cxx_class_method_source_name(
             cls, source_name, declaration->loc);
+        declaration->var_cxx_owner_class = cls;
         if (declaration->var_is_constexpr &&
             rcc_parser_cxx_standard_at_least(17)) {
             declaration->var_is_inline = true;
@@ -14226,6 +15396,7 @@ static void register_instantiated_class_static_fields(
             source ? source->loc : (SourceLoc){"<template>", 0, 0});
         declaration->link_name = rcc_intern(cxx_mangle_name(
             field->name, instance->ns, instance));
+        declaration->var_cxx_owner_class = instance;
         declaration->var_is_thread_local = source &&
                                            source->var_is_thread_local;
         declaration->var_is_inline = source && source->var_is_inline;
@@ -14330,6 +15501,10 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
     const char* deprecated_message = NULL;
     bool is_deprecated = take_cxx_deprecated(&deprecated_message);
     bool is_no_unique_address = take_cxx_no_unique_address();
+    /* A pending [[noreturn]] belongs to this declaration; leaving it
+     * pending would poison the next statement-level declaration parse
+     * (which reports it as a C23 attribute error). */
+    bool is_noreturn = rcc_parser_cxx_take_noreturn_attribute();
 
     if (check(TOK_STATIC_ASSERT)) {
         SourceLoc assertion_loc = advance()->loc;
@@ -14415,6 +15590,12 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
         } else {
             cxx_class_add_friend_class(cls, friend_name);
         }
+        /* A friend declaration may name a class template specialization
+         * (`friend struct hash<id>;`): the grant is name-based, so the
+         * argument list only needs to be skipped. */
+        if (check(TOK_LT)) {
+            skip_cxx_template_arguments();
+        }
         expect(TOK_SEMICOLON, ";");
         return;
     }
@@ -14427,10 +15608,13 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
     /* Check for destructor */
     bool is_destructor = match(TOK_TILDE);
     bool is_constructor = false;
+    bool member_auto_return = false;
+    bool member_decltype_auto_return = false;
 
     /* Parse type (or constructor) */
     Type* type = NULL;
     const char* name = NULL;
+    const char* friend_qualified_name = NULL;
 
     if (is_destructor) {
         /* Destructor: ~ClassName() */
@@ -14447,6 +15631,34 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
         /* Conversion function: operator bool(), operator T*(), ... */
         type = parse_cxx_type_spec();
         name = rcc_intern("operator conversion");
+    } else if (check(TOK_AUTO) ||
+               (check(TOK_DECLTYPE) && parser.cur->next &&
+                parser.cur->next->type == TOK_LPAREN &&
+                parser.cur->next->next &&
+                parser.cur->next->next->type == TOK_AUTO &&
+                parser.cur->next->next->next &&
+                parser.cur->next->next->next->type == TOK_RPAREN)) {
+        /* A member function may declare a deduced return type, either plain
+         * `auto` (optionally completed by a trailing return type after the
+         * parameter list) or `decltype(auto)`.  Mirror the file-scope
+         * function parser: keep an integer placeholder until the trailing
+         * type, when present, replaces it below. */
+        if (check(TOK_DECLTYPE)) {
+            advance();
+            advance();
+            advance();
+            advance();
+            member_decltype_auto_return = true;
+        } else {
+            advance();
+        }
+        member_auto_return = true;
+        type = type_int;
+        if (check(TOK_IDENT)) {
+            name = advance()->value.str_val;
+        } else if (match(TOK_OPERATOR)) {
+            name = parse_operator_name();
+        }
     } else {
         type = parse_cxx_type_spec();
         if (check(TOK_LPAREN) && parser.cur->next &&
@@ -14460,7 +15672,19 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
              * layer. Ordinary `name(...)` members remain on the method path. */
             type = rcc_parser_parse_cxx_declarator(type, &name, NULL);
         } else if (check(TOK_IDENT)) {
-            name = advance()->value.str_val;
+            if (is_friend && parser.cur->next &&
+                parser.cur->next->type == TOK_SCOPE) {
+                /* A friend declaration may name a namespace function
+                 * with a qualified-id: `friend void std::f(int);`.
+                 * The declared function is the final component. */
+                const char* qualified = parse_qualified_name();
+                const char* final_component = qualified
+                    ? strrchr(qualified, ':') : NULL;
+                name = final_component ? final_component + 1 : qualified;
+                friend_qualified_name = qualified;
+            } else {
+                name = advance()->value.str_val;
+            }
         } else if (match(TOK_OPERATOR)) {
             name = parse_operator_name();
         }
@@ -14545,6 +15769,12 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
         }
         expect(TOK_RPAREN, ")");
 
+        /* The parameters are in scope for the noexcept operand, the
+         * trailing return type and the trailing requires-clause:
+         * `auto f(const C& value) -> decltype(value.member)` must resolve
+         * `value` while the trailing type is parsed. */
+        rcc_parser_cxx_begin_function_parameters(params);
+
         bool is_const = false;
         bool is_volatile = false;
         CxxRefQualifier ref_qualifier = CXX_REF_QUAL_NONE;
@@ -14583,6 +15813,19 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
             } else break;
         }
 
+        /* A trailing return type follows the parameter list and any
+         * cv/ref/noexcept qualifiers: `auto f() const -> T`.  It replaces
+         * the deduced-return placeholder parsed above. */
+        if (member_auto_return && match(TOK_ARROW)) {
+            Type* trailing_type = parse_cxx_type_spec();
+            if (trailing_type) {
+                type = rcc_parser_parse_cxx_declarator(trailing_type, NULL,
+                                                       NULL);
+            }
+            member_auto_return = false;
+            member_decltype_auto_return = false;
+        }
+
         Expr* trailing_constraint = parse_cxx_trailing_requires_clause(
             loc, true);
         Expr* method_constraint = NULL;
@@ -14599,6 +15842,8 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
                 method_constraint = trailing_constraint;
             }
         }
+
+        rcc_parser_cxx_end_function_parameters();
 
         /* Pure virtual and explicitly defaulted/deleted functions. */
         bool is_pure = false;
@@ -14703,6 +15948,7 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
         method->decl->func_is_constexpr = is_constexpr;
         method->decl->func_is_consteval = is_consteval;
         method->decl->func_is_nodiscard = is_nodiscard;
+        method->decl->func_is_noreturn = is_noreturn;
         method->decl->func_is_deprecated = is_deprecated;
         method->decl->func_deprecated_message = deprecated_message;
         method->is_explicit = is_explicit;
@@ -14715,6 +15961,9 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
         method->is_noexcept = is_noexcept;
         method->decl->func_is_noexcept = is_noexcept;
         method->decl->func_noexcept_expr = noexcept_expr;
+        method->decl->func_is_auto_return = member_auto_return;
+        method->decl->func_is_decltype_auto_return =
+            member_auto_return && member_decltype_auto_return;
         method->is_pure_virtual = is_pure;
         method->is_deleted = is_deleted;
         method->is_defaulted = is_defaulted;
@@ -14789,7 +16038,57 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
             friend_access->owner = cls;
             friend_access->next = method->decl->func_friend_access;
             method->decl->func_friend_access = friend_access;
-            if (active_ast) {
+            if (active_ast && friend_qualified_name) {
+                /* A qualified friend (`friend void std::f(int);`)
+                 * declares the function in the NAMED namespace, not in
+                 * the granting class's namespace.  Registering it in
+                 * the current namespace manufactures a phantom overload
+                 * there that ADL then finds next to the real one.
+                 * Resolve the qualifier (absolute first, then relative
+                 * to each enclosing namespace) and register the
+                 * declaration in the namespace it names. */
+                const char* separator =
+                    strrchr(friend_qualified_name, ':');
+                CxxNamespace* target_ns = NULL;
+                if (separator && separator > friend_qualified_name &&
+                    separator[-1] == ':') {
+                    size_t qualifier_length =
+                        (size_t)(separator - 1 - friend_qualified_name);
+                    char* qualifier = rcc_alloc(qualifier_length + 1u);
+                    memcpy(qualifier, friend_qualified_name,
+                           qualifier_length);
+                    qualifier[qualifier_length] = '\0';
+                    target_ns = cxx_namespace_find(
+                        g_global_namespace, qualifier);
+                    for (CxxNamespace* scope = active_namespace;
+                         scope && !target_ns; scope = scope->parent) {
+                        const char* scope_name =
+                            cxx_namespace_qualified_name(scope);
+                        char* relative;
+                        size_t relative_length;
+                        if (!scope_name || !*scope_name) continue;
+                        relative_length = strlen(scope_name) + 2u +
+                            qualifier_length;
+                        relative = rcc_alloc(relative_length + 1u);
+                        snprintf(relative, relative_length + 1u,
+                                 "%s::%s", scope_name, qualifier);
+                        target_ns = cxx_namespace_find(
+                            g_global_namespace, relative);
+                        rcc_free(relative);
+                    }
+                    rcc_free(qualifier);
+                }
+                if (target_ns) {
+                    add_namespace_declaration(active_ast, target_ns,
+                                              method->decl);
+                } else {
+                    add_namespace_declaration(
+                        active_ast,
+                        active_namespace ? active_namespace
+                                         : g_global_namespace,
+                        method->decl);
+                }
+            } else if (active_ast) {
                 add_namespace_declaration(active_ast,
                                           active_namespace ? active_namespace
                                                            : g_global_namespace,
@@ -15031,7 +16330,6 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
 static bool cxx_friend_function_template_starts(void) {
     Token* token;
     int depth = 0;
-    int brace_depth = 0;
     if (!check(TOK_TEMPLATE)) return false;
     token = parser.cur->next;
     if (!token || token->type != TOK_LT) return false;
@@ -15057,17 +16355,43 @@ static bool cxx_friend_function_template_starts(void) {
     /* A requires-clause can itself contain a requires-expression with a
      * braced requirement body. Scan through that body, but stop at a function
      * body or declaration terminator so a later friend cannot claim this
-     * member template. */
+     * member template.  A `{` that does not open a requires-expression body
+     * is the function body: the clause has ended, so this is not a friend
+     * declaration.  (The previous scan counted into the body and could find
+     * a `friend` in a later member, misclaiming member templates such as
+     * counted_iterator's converting constructor.) */
     while (token) {
-        if (token->type == TOK_LBRACE) {
-            ++brace_depth;
-        } else if (token->type == TOK_RBRACE && brace_depth > 0) {
-            --brace_depth;
-        } else if (brace_depth == 0 && token->type == TOK_FRIEND) {
-            return true;
-        } else if (brace_depth == 0 &&
-                   (token->type == TOK_SEMICOLON ||
-                    token->type == TOK_LBRACE)) {
+        if (token->type == TOK_REQUIRES) {
+            /* Skip a requires-expression: optional parameters, then its
+             * braced body as a unit. */
+            token = token->next;
+            if (token && token->type == TOK_LPAREN) {
+                int paren_depth = 0;
+                for (; token; token = token->next) {
+                    if (token->type == TOK_LPAREN) ++paren_depth;
+                    else if (token->type == TOK_RPAREN &&
+                             --paren_depth == 0) {
+                        token = token->next;
+                        break;
+                    }
+                }
+            }
+            if (token && token->type == TOK_LBRACE) {
+                int requires_depth = 0;
+                for (; token; token = token->next) {
+                    if (token->type == TOK_LBRACE) ++requires_depth;
+                    else if (token->type == TOK_RBRACE &&
+                             --requires_depth == 0) {
+                        token = token->next;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if (token->type == TOK_FRIEND) return true;
+        if (token->type == TOK_SEMICOLON ||
+            token->type == TOK_LBRACE) {
             return false;
         }
         token = token->next;
@@ -15099,16 +16423,48 @@ static bool cxx_class_alias_template_starts(void) {
         }
     }
     if (token && token->type == TOK_REQUIRES) {
+        bool first = true;
         for (; token; token = token->next) {
+            if (!first && token->type == TOK_REQUIRES) {
+                /* A nested requires-expression in the clause: skip its
+                 * parameter list and requirement body as a unit so its
+                 * braces are not mistaken for the declaration's body.
+                 * Each skip stops on the closing token, which the checks
+                 * below then treat as an ordinary token. */
+                token = token->next;
+                if (token && token->type == TOK_LPAREN) {
+                    int paren_depth = 0;
+                    do {
+                        if (token->type == TOK_LPAREN) ++paren_depth;
+                        else if (token->type == TOK_RPAREN) --paren_depth;
+                        if (paren_depth > 0) token = token->next;
+                    } while (token && paren_depth > 0);
+                    if (token) token = token->next;
+                }
+                if (token && token->type == TOK_LBRACE) {
+                    int body_depth = 0;
+                    do {
+                        if (token->type == TOK_LBRACE) ++body_depth;
+                        else if (token->type == TOK_RBRACE) --body_depth;
+                        if (body_depth > 0) token = token->next;
+                    } while (token && body_depth > 0);
+                }
+                if (!token) return false;
+            }
+            first = false;
             if (token->type == TOK_LBRACE) {
+                /* A `{` at depth zero outside a requires-expression is
+                 * the templated declaration's own body or initializer
+                 * (for example a member function's), so the declaration
+                 * is not an alias template. */
+                if (brace_depth == 0) return false;
                 ++brace_depth;
             } else if (token->type == TOK_RBRACE && brace_depth > 0) {
                 --brace_depth;
             } else if (brace_depth == 0 && token->type == TOK_USING) {
                 return true;
             } else if (brace_depth == 0 &&
-                       (token->type == TOK_SEMICOLON ||
-                        token->type == TOK_LBRACE)) {
+                       token->type == TOK_SEMICOLON) {
                 return false;
             }
         }
@@ -15208,6 +16564,33 @@ static bool cxx_class_class_template_starts(void) {
          declaration->next->next->type != TOK_LT);
 }
 
+/* An in-class partial specialization of a member class template:
+ * `template<...> struct inner<args> ...;` inside the owner's body, where
+ * `inner` is a nested class template declared earlier in the same class
+ * (or an enclosing one).  The primary-template recognizer above excludes
+ * the name-followed-by-`<` form, and no other member dispatch claims it,
+ * so without this recognizer the declaration falls through to the plain
+ * member parser and fails on the `template` token. */
+static bool cxx_class_class_template_specialization_starts(CxxClass* cls) {
+    Token* declaration = cxx_template_parameter_list_end(parser.cur);
+    Token* name;
+    if (!declaration ||
+        (declaration->type != TOK_CLASS && declaration->type != TOK_STRUCT)) {
+        return false;
+    }
+    name = declaration->next;
+    if (!name || name->type != TOK_IDENT || !name->next ||
+        name->next->type != TOK_LT || !name->value.str_val) {
+        return false;
+    }
+    for (CxxClass* scope = cls; scope; scope = scope->enclosing_class) {
+        if (cxx_class_find_nested_template(scope, name->value.str_val)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Keep nested class, alias, and variable templates on their existing parser
  * paths while recognizing ordinary in-class member function templates. */
 static bool cxx_member_function_declaration_starts(Token* token) {
@@ -15236,17 +16619,92 @@ static bool cxx_class_function_template_starts(void) {
     if (declaration && declaration->type == TOK_REQUIRES) {
         Token* token = declaration->next;
         if (!token) return false;
-        if (token->type == TOK_LPAREN) {
-            int depth = 0;
-            do {
-                if (token->type == TOK_LPAREN) {
-                    ++depth;
-                } else if (token->type == TOK_RPAREN) {
-                    --depth;
-                }
+        /* Skip the clause's primaries to find the declaration: each is a
+         * parenthesized expression, a concept-id, or a requires-expression
+         * (`requires(params) { ... }`), joined by && / || and possibly
+         * negated. */
+        for (;;) {
+            if (token->type == TOK_NOT) {
                 token = token->next;
-            } while (token && depth > 0);
-            if (depth != 0) return false;
+                if (!token) return false;
+                continue;
+            }
+            if (token->type == TOK_LPAREN) {
+                int depth = 0;
+                do {
+                    if (token->type == TOK_LPAREN) {
+                        ++depth;
+                    } else if (token->type == TOK_RPAREN) {
+                        --depth;
+                    }
+                    token = token->next;
+                } while (token && depth > 0);
+                if (depth != 0) return false;
+            } else if (token->type == TOK_REQUIRES) {
+                token = token->next;
+                if (token && token->type == TOK_LPAREN) {
+                    int depth = 0;
+                    do {
+                        if (token->type == TOK_LPAREN) {
+                            ++depth;
+                        } else if (token->type == TOK_RPAREN) {
+                            --depth;
+                        }
+                        token = token->next;
+                    } while (token && depth > 0);
+                    if (depth != 0) return false;
+                }
+                if (token && token->type == TOK_LBRACE) {
+                    int depth = 0;
+                    do {
+                        if (token->type == TOK_LBRACE) {
+                            ++depth;
+                        } else if (token->type == TOK_RBRACE) {
+                            --depth;
+                        }
+                        token = token->next;
+                    } while (token && depth > 0);
+                    if (depth != 0) return false;
+                }
+            } else if (token->type == TOK_IDENT ||
+                       token->type == TOK_SCOPE) {
+                /* A concept-id: skip its qualified name and any
+                 * template argument list. */
+                int angle_depth = 0;
+                bool in_arguments = false;
+                while (token) {
+                    if (token->type == TOK_LT) {
+                        ++angle_depth;
+                        in_arguments = true;
+                    } else if (token->type == TOK_GT) {
+                        if (--angle_depth <= 0) {
+                            token = token->next;
+                            break;
+                        }
+                    } else if (token->type == TOK_RSHIFT) {
+                        angle_depth -= 2;
+                        if (angle_depth <= 0) {
+                            token = token->next;
+                            break;
+                        }
+                    } else if (!in_arguments &&
+                               token->type != TOK_IDENT &&
+                               token->type != TOK_SCOPE) {
+                        break;
+                    }
+                    token = token->next;
+                }
+                if (!token) return false;
+            } else {
+                break;
+            }
+            if (token && (token->type == TOK_AND ||
+                          token->type == TOK_OR)) {
+                token = token->next;
+                if (!token) return false;
+                continue;
+            }
+            break;
         }
         declaration = token;
     }
@@ -15470,10 +16928,31 @@ static CxxClass* parse_cxx_class_named(SourceLoc loc, bool is_struct,
                         is_virtual, is_pack_expansion);
                 }
             } else {
+                Token* base_start = parser.cur;
+                Token* base_previous = parser.prev;
                 const char* base_name = parse_qualified_name();
-                cxx_class_add_base(cls, base_name, inherit_access);
-                if (is_virtual) {
-                    cls->bases[cls->base_count - 1].is_virtual = true;
+                if (check(TOK_LT)) {
+                    /* A class-template-id base of a concrete class
+                     * (`struct S : integral_constant<bool, true> {}`):
+                     * parse the full specialization type and register
+                     * the instantiated class as the base. */
+                    Type* base_type;
+                    parser.cur = base_start;
+                    parser.prev = base_previous;
+                    base_type = parse_cxx_type_spec();
+                    if (!base_type || base_type->kind != TYPE_STRUCT) {
+                        rcc_error(loc,
+                                  "class base must name a class type");
+                    } else {
+                        cxx_class_add_base_pattern(
+                            cls, base_type, base_type->tag, inherit_access,
+                            is_virtual, false);
+                    }
+                } else {
+                    cxx_class_add_base(cls, base_name, inherit_access);
+                    if (is_virtual) {
+                        cls->bases[cls->base_count - 1].is_virtual = true;
+                    }
                 }
             }
         } while (match(TOK_COMMA));
@@ -15500,8 +16979,16 @@ static CxxClass* parse_cxx_class_named(SourceLoc loc, bool is_struct,
                 CxxTemplate* tmpl;
                 advance(); /* template */
                 tmpl = parse_cxx_template(current_access);
-                if (!tmpl || tmpl->kind != TMPL_FUNCTION ||
-                    !tmpl->friend_access) {
+                if (tmpl && tmpl->kind == TMPL_CLASS) {
+                    /* A friend class template is a namespace class
+                     * template declaration; the granting class recorded
+                     * the name-based friendship while it was parsed. */
+                    (void)cxx_namespace_add_template(
+                        active_namespace ? active_namespace
+                                         : g_global_namespace,
+                        tmpl);
+                } else if (!tmpl || tmpl->kind != TMPL_FUNCTION ||
+                           !tmpl->friend_access) {
                     rcc_error(peek()->loc,
                               "class friend template must declare a function template");
                 } else {
@@ -15549,6 +17036,25 @@ static CxxClass* parse_cxx_class_named(SourceLoc loc, bool is_struct,
                 continue;
             }
 
+            if (cxx_class_class_template_specialization_starts(cls)) {
+                SourceLoc template_loc = peek()->loc;
+                CxxTemplate* member_template;
+                advance(); /* template */
+                member_template = parse_cxx_template(current_access);
+                if (!member_template || member_template->kind != TMPL_CLASS ||
+                    !member_template->primary_template ||
+                    !member_template->templated_class) {
+                    rcc_error(template_loc,
+                              "class-scope nested class template "
+                              "specialization is invalid");
+                }
+                /* The specialization registers itself on the primary's
+                 * specialization list while it is parsed; the nested
+                 * primary entry already exists, so there is nothing to
+                 * add to the owner's nested-template list here. */
+                continue;
+            }
+
             if (cxx_class_variable_template_starts()) {
                 SourceLoc template_loc = peek()->loc;
                 CxxTemplate* member_template;
@@ -15565,6 +17071,107 @@ static CxxClass* parse_cxx_class_named(SourceLoc loc, bool is_struct,
                     member_template->enclosing_class = cls;
                     (void)cxx_class_add_member_variable_template(
                         cls, member_template, current_access, template_loc);
+                }
+                continue;
+            }
+
+            if ((check(TOK_CLASS) || check(TOK_STRUCT) ||
+                 check(TOK_UNION)) &&
+                parser.cur->next &&
+                parser.cur->next->type == TOK_LBRACE) {
+                /* Anonymous struct/union member: `union { ... };` —
+                 * the aggregate has no name, occupies one member slot,
+                 * and its members are named as if they belonged to
+                 * this class. Parse it as a nested class under a
+                 * synthesized name, anchor it with one field, and
+                 * promote its fields for lookup. */
+                static int anonymous_aggregate_count = 0;
+                SourceLoc anonymous_loc = peek()->loc;
+                bool anonymous_is_union = check(TOK_UNION);
+                bool anonymous_is_struct = check(TOK_STRUCT);
+                char anonymous_buffer[64];
+                const char* anonymous_name;
+                CxxClass* anonymous_class;
+                CxxTemplate* anonymous_declaration;
+                advance(); /* class-key */
+                snprintf(anonymous_buffer, sizeof(anonymous_buffer),
+                         "__rcc_anonymous_%d",
+                         ++anonymous_aggregate_count);
+                anonymous_name = ast_arena_strdup(anonymous_buffer);
+                anonymous_class = parse_cxx_class_named(
+                    anonymous_loc,
+                    anonymous_is_struct || anonymous_is_union,
+                    anonymous_is_union, anonymous_name, NULL);
+                if (!anonymous_class) continue;
+                anonymous_declaration = cxx_template_alloc(
+                    anonymous_name, NULL, 0);
+                anonymous_declaration->kind = TMPL_CLASS;
+                anonymous_declaration->ns = active_namespace;
+                anonymous_declaration->enclosing_template = active_template;
+                anonymous_declaration->enclosing_class = cls;
+                anonymous_declaration->templated_class = anonymous_class;
+                anonymous_declaration->class_def = anonymous_class;
+                anonymous_class->templ = anonymous_declaration;
+                cxx_class_add_nested_template(
+                    cls, anonymous_declaration, current_access,
+                    anonymous_loc);
+                if (parser.prev && parser.prev->type == TOK_RBRACE &&
+                    ((check(TOK_IDENT) && parser.cur->next &&
+                      (parser.cur->next->type == TOK_SEMICOLON ||
+                       parser.cur->next->type == TOK_COMMA ||
+                       parser.cur->next->type == TOK_ASSIGN ||
+                       parser.cur->next->type == TOK_LBRACE ||
+                       parser.cur->next->type == TOK_LBRACKET)) ||
+                     check(TOK_STAR) || check(TOK_AMP) ||
+                     check(TOK_AND) || check(TOK_LPAREN))) {
+                    /* An unnamed class followed by declarators —
+                     * `struct { ... } _addr_pkey;` in C headers — is an
+                     * ordinary member declaration of that type, not an
+                     * anonymous aggregate: no promotion, the declarators
+                     * are fields of the unnamed type. */
+                    do {
+                        const char* field_name = NULL;
+                        Type* field_type =
+                            rcc_parser_parse_cxx_declarator(
+                                anonymous_class->type, &field_name, NULL);
+                        Expr* init = NULL;
+                        if (match(TOK_ASSIGN)) {
+                            init = rcc_parser_parse_initializer();
+                        } else if (check(TOK_LBRACE)) {
+                            init = rcc_parser_parse_initializer();
+                        }
+                        if (init && init->kind == EXPR_COMPOUND &&
+                            !init->compound_type) {
+                            init->compound_type = field_type;
+                        }
+                        if (field_name) {
+                            cxx_class_add_field_initializer(
+                                cls, field_name, field_type, current_access,
+                                init, false, 0u, false, false, NULL, false);
+                        }
+                    } while (match(TOK_COMMA));
+                    expect(TOK_SEMICOLON, ";");
+                    continue;
+                }
+                anonymous_class->is_anonymous_aggregate = true;
+                cxx_class_add_field_initializer(
+                    cls, anonymous_name, anonymous_class->type,
+                    current_access, NULL, false, 0u, false, false, NULL,
+                    false);
+                for (TypeParam* member = anonymous_class->fields;
+                     member; member = member->next) {
+                    TypeParam* tail;
+                    if (!member->name || member->is_static) continue;
+                    cxx_class_add_field_initializer(
+                        cls, member->name, member->type,
+                        (AccessSpec)member->cxx_access,
+                        member->initializer, member->is_bitfield,
+                        member->bit_width, false, member->is_deprecated,
+                        member->deprecated_message,
+                        member->cxx_no_unique_address);
+                    tail = cls->fields;
+                    while (tail && tail->next) tail = tail->next;
+                    if (tail) tail->cxx_from_anonymous_aggregate = true;
                 }
                 continue;
             }
@@ -15603,6 +17210,50 @@ static CxxClass* parse_cxx_class_named(SourceLoc loc, bool is_struct,
                 nested_class->templ = nested_declaration;
                 cxx_class_add_nested_template(
                     cls, nested_declaration, current_access, nested_loc);
+                /* A nested class definition may be followed by member
+                 * declarators of that type: `union storage_t { ... }
+                 * storage_;` declares a field, not just the nested type.
+                 * This is only possible when the definition's closing
+                 * brace was not already followed by a semicolon (which
+                 * parse_cxx_class_named consumes), and, for a plain
+                 * identifier, when that identifier can complete a
+                 * declarator — otherwise it starts the next member
+                 * (`struct tag2 {} holder storage_;` is two members in
+                 * real code only with the semicolon, but an identifier
+                 * followed by another identifier cannot be a declarator
+                 * of the nested type either way). */
+                if (parser.prev && parser.prev->type == TOK_RBRACE &&
+                    ((check(TOK_IDENT) && parser.cur->next &&
+                      (parser.cur->next->type == TOK_SEMICOLON ||
+                       parser.cur->next->type == TOK_COMMA ||
+                       parser.cur->next->type == TOK_ASSIGN ||
+                       parser.cur->next->type == TOK_LBRACE ||
+                       parser.cur->next->type == TOK_LBRACKET)) ||
+                     check(TOK_STAR) || check(TOK_AMP) ||
+                     check(TOK_AND) || check(TOK_LPAREN))) {
+                    do {
+                        const char* field_name = NULL;
+                        Type* field_type =
+                            rcc_parser_parse_cxx_declarator(
+                                nested_class->type, &field_name, NULL);
+                        Expr* init = NULL;
+                        if (match(TOK_ASSIGN)) {
+                            init = rcc_parser_parse_initializer();
+                        } else if (check(TOK_LBRACE)) {
+                            init = rcc_parser_parse_initializer();
+                        }
+                        if (init && init->kind == EXPR_COMPOUND &&
+                            !init->compound_type) {
+                            init->compound_type = field_type;
+                        }
+                        if (field_name) {
+                            cxx_class_add_field_initializer(
+                                cls, field_name, field_type, current_access,
+                                init, false, 0u, false, false, NULL, false);
+                        }
+                    } while (match(TOK_COMMA));
+                    expect(TOK_SEMICOLON, ";");
+                }
                 continue;
             }
 
@@ -15925,10 +17576,22 @@ CxxClass* parse_cxx_class(void) {
     const char* deprecated_message = NULL;
     bool is_deprecated = cxx_take_class_attributes(loc,
                                                    &deprecated_message);
+    /* An alignment specifier may also appear between the class-key
+     * and the class name: `struct alignas(8) storage { ... };`. */
+    int class_alignment = 0;
+    while (check(TOK__ALIGNAS)) {
+        int alignment = rcc_parser_parse_explicit_alignment();
+        if (alignment > class_alignment) {
+            class_alignment = alignment;
+        }
+    }
     Token* name_tok = expect(TOK_IDENT, "class name");
     const char* class_name = name_tok ? name_tok->value.str_val : "anonymous";
     CxxClass* cls = parse_cxx_class_named(
         loc, is_struct || is_union, is_union, class_name, NULL);
+    if (class_alignment > 0) {
+        cxx_class_apply_explicit_alignment(cls, class_alignment, loc);
+    }
     cxx_apply_class_deprecation(cls, is_deprecated, deprecated_message);
     return cls;
 }
@@ -16304,6 +17967,13 @@ static Decl* parse_cxx_using(AST* ast, CxxNamespace* ns) {
             if (!imported_type && globally_qualified) {
                 imported_type = rcc_parser_lookup_type(target_name + 2u);
             }
+            if (!imported_type && !globally_qualified) {
+                /* A target spelled relative to the enclosing namespace
+                 * (`using __exception_ptr::exception_ptr;` inside std)
+                 * is registered under its fully qualified name. */
+                imported_type = rcc_parser_lookup_type(
+                    cxx_using_qualified_name(target_name, loc));
+            }
             if (imported_type) {
                 const char* imported_name = strrchr(target_name, ':');
                 imported_name = imported_name
@@ -16358,6 +18028,30 @@ static void parse_cxx_local_using(void) {
             cxx_using_qualified_name(target, loc), false, loc);
     }
     expect(TOK_SEMICOLON, ";");
+}
+
+/* An out-of-class conversion function definition at namespace scope,
+ * optionally preceded by inline/constexpr/consteval specifiers:
+ * `constexpr detail::conv::operator int() const { ... }`.  The generic
+ * namespace dispatch has no other route to the qualified conversion
+ * definition parser (the member-template dispatch in parse_cxx_template
+ * claims its own spelling), so recognize the shape lexically here. */
+static bool cxx_namespace_conversion_definition_starts(void) {
+    Token* saved_cur = parser.cur;
+    Token* saved_prev = parser.prev;
+    bool starts;
+    for (;;) {
+        cxx_template_lookahead_skip_attributes();
+        if (match(TOK_INLINE) || match(TOK_CONSTEXPR) ||
+            match(TOK_CONSTEVAL)) {
+            continue;
+        }
+        break;
+    }
+    starts = cxx_qualified_conversion_definition_starts();
+    parser.cur = saved_cur;
+    parser.prev = saved_prev;
+    return starts;
 }
 
 static CxxNamespace* parse_cxx_namespace(AST* ast, CxxNamespace* parent,
@@ -16519,6 +18213,23 @@ static CxxNamespace* parse_cxx_namespace(AST* ast, CxxNamespace* parent,
         } else if (check(TOK_EXTERN) && parser.cur->next &&
                    parser.cur->next->type == TOK_STRING_LIT) {
             parse_cxx_language_linkage(ast, ns);
+        } else if (cxx_namespace_conversion_definition_starts()) {
+            bool is_inline = false;
+            bool is_constexpr = false;
+            bool is_consteval = false;
+            for (;;) {
+                cxx_template_lookahead_skip_attributes();
+                if (match(TOK_INLINE)) is_inline = true;
+                else if (match(TOK_CONSTEXPR)) is_constexpr = true;
+                else if (match(TOK_CONSTEVAL)) {
+                    is_constexpr = true;
+                    is_consteval = true;
+                } else {
+                    break;
+                }
+            }
+            (void)rcc_parse_cxx_qualified_conversion_definition(
+                is_inline, is_constexpr, is_consteval, loc);
         } else if ((check(TOK_CONSTEXPR) || check(TOK_CONSTEVAL)) &&
                    !cxx_constexpr_starts_function()) {
             Stmt* statement = parse_cxx_statement();
@@ -16536,8 +18247,15 @@ static CxxNamespace* parse_cxx_namespace(AST* ast, CxxNamespace* parent,
             if (declaration) {
                 add_namespace_declaration(ast, ns, declaration);
             }
-        } else if (check(TOK_CONSTEXPR) || check(TOK_CONSTEVAL) ||
-                   cxx_inline_starts_function()) {
+        } else if ((check(TOK_CONSTEXPR) || check(TOK_CONSTEVAL) ||
+                    cxx_inline_starts_function()) &&
+                   !cxx_out_of_class_member_template_definition_starts()) {
+            /* The lookahead guard keeps an out-of-class member definition
+             * (`inline error_condition error_category::f(int) const`)
+             * out of the free-function parser: only the qualified
+             * member-definition parser binds `this` and matches the
+             * in-class declaration.  The lookahead is shared with the
+             * member-template dispatch; it is purely lexical. */
             bool is_constexpr = false;
             bool is_noexcept = false;
             bool is_consteval = false;
@@ -17087,7 +18805,14 @@ Expr* rcc_parse_cxx_lambda(void) {
                         rcc_error(capture->loc,
                                   "lambda init-capture cannot initialize a reference or this capture");
                     }
-                    spec->initializer = parse_cxx_expression();
+                    /* An init-capture initializer is an
+                     * assignment-expression (or a braced list): parsing
+                     * a full comma expression here would swallow the
+                     * `,` separating the NEXT capture into this capture's
+                     * initializer (`[f = T(x), a = U(y)...]`). */
+                    spec->initializer = check(TOK_LBRACE)
+                        ? rcc_parser_parse_initializer()
+                        : parse_assignment_expression();
                     if (!spec->initializer) {
                         rcc_error(capture->loc,
                                   "lambda init-capture requires an initializer expression");
@@ -17118,6 +18843,17 @@ Expr* rcc_parse_cxx_lambda(void) {
             rcc_error(spec->loc, "lambda capture '%s' is not a local value",
                       spec->name);
             continue;
+        }
+        if (!spec->initializer && capture_type->kind == TYPE_PTR &&
+            capture_type->is_reference && capture_type->base) {
+            /* A variable declared with a reference type is captured as
+             * the referred object: by value as a copy of the object,
+             * by reference as a pointer to it (formed below).  Keeping
+             * the reference-shaped type made the capture parameter a
+             * pointer to a reference for [&x] and a reference for [x],
+             * which calls and member accesses on the capture could not
+             * see through. */
+            capture_type = capture_type->base;
         }
         if (spec->initializer) {
             exprlist_append(&captures, spec->initializer);
@@ -17150,10 +18886,18 @@ Expr* rcc_parse_cxx_lambda(void) {
                 }
             }
             if (explicitly_captured) continue;
-            Type* capture_type = binding->type;
+            Type* capture_type =
+                cxx_lambda_capture_object_type(binding->name, binding->type);
             if (!capture_type) {
                 rcc_error(loc, "lambda capture has no semantic type");
                 continue;
+            }
+            if (capture_type->kind == TYPE_PTR &&
+                capture_type->is_reference && capture_type->base &&
+                strcmp(binding->name, "this") != 0) {
+                /* As for explicit captures: a reference-typed variable
+                 * is captured as the referred object. */
+                capture_type = capture_type->base;
             }
             if (default_reference && strcmp(binding->name, "this") != 0) {
                 CxxReferenceCapture* reference =
@@ -17280,6 +19024,9 @@ Expr* rcc_parse_cxx_lambda(void) {
                              return_type ? return_type : type_int,
                              all_params),
                          all_params, body, loc);
+    if (function->type) {
+        function->type->cxx_lambda_capture_count = capture_count;
+    }
     function->storage = STORAGE_STATIC;
     function->func_is_inline = true;
     function->func_is_constexpr = lambda_constexpr;
@@ -17370,6 +19117,10 @@ static Decl* parse_cxx_function_declaration(bool parse_body,
     const char* deprecated_message = NULL;
     bool is_deprecated = take_cxx_deprecated(&deprecated_message);
     bool is_no_unique_address = take_cxx_no_unique_address();
+    /* A pending [[noreturn]] belongs to this declaration; leaving it
+     * pending would poison the next statement-level declaration parse
+     * (which reports it as a C23 attribute error). */
+    bool is_noreturn = rcc_parser_cxx_take_noreturn_attribute();
     if (is_no_unique_address) {
         rcc_error(peek()->loc,
                   "[[no_unique_address]] requires a data member, not a function");
@@ -17420,10 +19171,40 @@ static Decl* parse_cxx_function_declaration(bool parse_body,
             return NULL;
         }
         function_name = name->value.str_val;
+        /* A declarator-id may be qualified (`friend void std::f(int);`
+         * inside a class, or a namespace-scope definition spelled with
+         * its namespace): the declared function is the final component. */
+        while (check(TOK_SCOPE) && parser.cur->next &&
+               parser.cur->next->type == TOK_IDENT) {
+            advance(); /* :: */
+            function_name = advance()->value.str_val;
+        }
     }
     expect(TOK_LPAREN, "(");
     params = parse_cxx_parameter_declarations(&is_variadic);
     expect(TOK_RPAREN, ")");
+    /* An out-of-class member definition routed here carries the member's
+     * cv- and ref-qualifiers after the parameter list, before any
+     * exception specification: `error_category::equivalent(int) const
+     * noexcept` in <system_error>.  Consume them so the definition is
+     * not misread as ending at the qualifier. */
+    bool trailing_is_const = false;
+    bool trailing_is_volatile = false;
+    CxxRefQualifier trailing_ref_qualifier = CXX_REF_QUAL_NONE;
+    for (;;) {
+        if (match(TOK_CONST)) trailing_is_const = true;
+        else if (match(TOK_VOLATILE)) trailing_is_volatile = true;
+        else break;
+    }
+    if (match(TOK_AMP)) trailing_ref_qualifier = CXX_REF_QUAL_LVALUE;
+    else if (match(TOK_AND)) trailing_ref_qualifier = CXX_REF_QUAL_RVALUE;
+    /* The noexcept operand, a trailing return type, and a trailing
+     * requires-clause may all name the parameters (for example
+     * `noexcept(noexcept(swap(a[0], b[0])))` on libcxx's array swap).
+     * Publish the parameter bindings for those parses, as the body
+     * parse already does; without them a dependent call in a noexcept
+     * operand has no parser-known argument types and deduction fails. */
+    rcc_parser_cxx_begin_function_parameters(params);
     if (match(TOK_NOEXCEPT)) {
         if (check(TOK_LPAREN)) {
             advance();
@@ -17451,9 +19232,27 @@ static Decl* parse_cxx_function_declaration(bool parse_body,
             }
         }
     }
+    rcc_parser_cxx_end_function_parameters();
     cxx_end_friend_function_signature_access(
         friend_signature_context, function_name, return_type, params, NULL,
         loc, *is_consteval, noexcept_expr);
+    /* A namespace-scope function declaration may be deleted (or, for the
+     * special-member forms reached through qualified declarations,
+     * defaulted): `void strong_order() = delete;` in libcxx <compare> is
+     * an ADL poison pill and must parse as a declaration, not an error. */
+    bool is_deleted = false;
+    bool is_defaulted = false;
+    if (match(TOK_ASSIGN)) {
+        if (match(TOK_DELETE)) {
+            is_deleted = true;
+        } else if (match(TOK_DEFAULT)) {
+            is_defaulted = true;
+        } else {
+            rcc_error(peek()->loc,
+                      "expected delete or default after '=' in function declaration");
+        }
+        expect(TOK_SEMICOLON, "; after deleted or defaulted function");
+    }
     /* Emit only the verified non-dependent header subset.  Incomplete class
      * and template bodies remain deferred until their object model exists. */
     if (!parse_body && is_inline && type_is_complete(return_type) &&
@@ -17487,13 +19286,16 @@ static Decl* parse_cxx_function_declaration(bool parse_body,
         rcc_parser_enum_scope_restore(enum_scope);
         rcc_parser_cxx_end_function_parameters();
         body = stmt_block(statements, loc);
-    } else {
+    } else if (!is_deleted && !is_defaulted) {
         expect(TOK_SEMICOLON, ";");
     }
     active_friend_access_context = saved_friend_access_context;
 
     CxxMethod* function = cxx_method_new(function_name, return_type,
                                          params, body, loc);
+    function->is_deleted = is_deleted;
+    function->is_defaulted = is_defaulted;
+    if (function->decl) function->decl->func_is_deleted = is_deleted;
     function->decl->type->variadic = is_variadic;
     function->decl->func_has_explicit_variadic_ellipsis = is_variadic;
     for (DeclList* parameter = params; parameter; parameter = parameter->next) {
@@ -17506,6 +19308,7 @@ static Decl* parse_cxx_function_declaration(bool parse_body,
     function->decl->func_is_constexpr = *is_constexpr;
     function->decl->func_is_consteval = *is_consteval;
     function->decl->func_is_nodiscard = is_nodiscard;
+    function->decl->func_is_noreturn = is_noreturn;
     function->decl->is_weak = is_weak;
     function->decl->func_is_deprecated = is_deprecated;
     function->decl->func_deprecated_message = deprecated_message;
@@ -17514,6 +19317,9 @@ static Decl* parse_cxx_function_declaration(bool parse_body,
     function->decl->func_noexcept_expr = noexcept_expr;
     function->decl->func_is_auto_return = is_auto_return;
     function->decl->func_is_decltype_auto_return = is_decltype_auto_return;
+    function->is_const = trailing_is_const;
+    function->is_volatile = trailing_is_volatile;
+    function->ref_qualifier = trailing_ref_qualifier;
     return function->decl;
 }
 
@@ -18552,6 +20358,34 @@ CxxTemplate* parse_cxx_template(AccessSpec member_access) {
             rcc_error(loc,
                       "friend function template declaration requires class scope");
         }
+        /* A friend class template declaration (`template<class U> friend
+         * class weak_ptr;`) declares or redeclares a namespace class
+         * template and grants it friendship; it is not a function
+         * template.  Parse it through the ordinary class path and record
+         * the name-based grant on the granting class, exactly like a
+         * non-template friend class declaration. */
+        if (check(TOK_CLASS) || check(TOK_STRUCT) || check(TOK_UNION)) {
+            CxxClass* outer_template_class_definition =
+                active_template_class_definition;
+            advance(); /* class-key */
+            tmpl->kind = TMPL_CLASS;
+            tmpl->ns = active_namespace ? active_namespace
+                                        : g_global_namespace;
+            active_template = tmpl;
+            active_template_class_definition = NULL;
+            tmpl->templated_class = parse_cxx_class();
+            active_template_class_definition =
+                outer_template_class_definition;
+            active_template = outer_template;
+            tmpl->class_def = tmpl->templated_class;
+            if (tmpl->templated_class) {
+                tmpl->name = ast_arena_strdup(tmpl->templated_class->name);
+                if (active_class) {
+                    cxx_class_add_friend_class(active_class, tmpl->name);
+                }
+            }
+            return tmpl;
+        }
         tmpl->kind = TMPL_FUNCTION;
         if (active_class) {
             friend_access = ast_arena_alloc(sizeof(*friend_access));
@@ -18735,6 +20569,14 @@ CxxTemplate* parse_cxx_template(AccessSpec member_access) {
         tmpl->var_def = statement->decl;
         tmpl->name = ast_arena_strdup(statement->decl->name);
         tmpl->is_constexpr = statement->decl->var_is_constexpr;
+        /* Stamp the pattern's initializer with its template context so
+         * dependence queries keep working after parsing, when the parser's
+         * active template is gone.  Semantic analysis uses this to defer
+         * constant validation of dependent initializers (for example
+         * `trait<T>::value`) until instantiation. */
+        if (statement->decl->var_init) {
+            statement->decl->var_init->cxx_template_context = tmpl;
+        }
         return tmpl;
     }
 
@@ -19124,6 +20966,7 @@ CxxTemplate* parse_cxx_template(AccessSpec member_access) {
         int primary_pack_index = -1;
         bool has_specialization_pack_expansion = false;
         bool argument_count_matches_primary = false;
+        bool primary_is_nested = false;
         CxxClass* specialized_class;
         CxxClass* outer_template_class_definition =
             active_template_class_definition;
@@ -19135,6 +20978,24 @@ CxxTemplate* parse_cxx_template(AccessSpec member_access) {
         name_token = expect(TOK_IDENT, "specialized class name");
         primary = name_token ? find_class_template(name_token->value.str_val)
                              : NULL;
+        if (!primary && name_token && active_class) {
+            /* An in-class partial specialization names a member class
+             * template of the class being defined; that primary lives on
+             * the owner's nested-template list, not in the namespace
+             * registry the ordinary lookup searches. */
+            for (CxxClass* scope = active_class; scope;
+                 scope = scope->enclosing_class) {
+                CxxNestedClassTemplate* nested =
+                    cxx_class_find_nested_template(
+                        scope, name_token->value.str_val);
+                if (nested && nested->declaration &&
+                    nested->declaration->kind == TMPL_CLASS) {
+                    primary = nested->declaration;
+                    primary_is_nested = true;
+                    break;
+                }
+            }
+        }
         primary_pack_index = cxx_class_pack_index(primary);
         argument_capacity = primary && primary->param_count > 0
             ? (size_t)primary->param_count : 1u;
@@ -19287,10 +21148,28 @@ CxxTemplate* parse_cxx_template(AccessSpec member_access) {
             } while (match(TOK_COMMA));
         }
         expect(TOK_GT, ">");
-        argument_count_matches_primary = primary &&
-            (primary_pack_index >= 0
-                ? argument_count >= primary_pack_index
-                : argument_count == primary->param_count);
+        /* A partial specialization may omit trailing primary parameters
+         * that have defaults (or a trailing pack, which is then empty):
+         * `iterator_traits<T*>` against `template<class It, class = void>
+         * struct iterator_traits` supplies only the first argument. */
+        {
+            bool trailing_omitted = primary &&
+                argument_count <= primary->param_count;
+            if (trailing_omitted && primary_pack_index < 0) {
+                for (int index = argument_count;
+                     index < primary->param_count; ++index) {
+                    if (!primary->params[index].has_default &&
+                        !primary->params[index].is_pack) {
+                        trailing_omitted = false;
+                        break;
+                    }
+                }
+            }
+            argument_count_matches_primary = primary &&
+                (primary_pack_index >= 0
+                    ? argument_count >= primary_pack_index
+                    : trailing_omitted);
+        }
         if (!primary || primary->kind != TMPL_CLASS ||
             !argument_count_matches_primary) {
             rcc_error(loc, "explicit specialization has no matching class template");
@@ -19372,6 +21251,15 @@ CxxTemplate* parse_cxx_template(AccessSpec member_access) {
                 primary->specializations[primary->specialization_count++] = tmpl;
             }
         }
+        if (primary_is_nested) {
+            /* An in-class partial specialization of a member template is
+             * owned through its primary's nested entry, the same
+             * convention the out-of-class nested partial path uses:
+             * leave enclosing_class NULL so specialization selection
+             * does not compare it against the instantiated owner class
+             * (the pattern class recorded at entry never equals it). */
+            tmpl->enclosing_class = NULL;
+        }
     } else if (match(TOK_CLASS) || match(TOK_STRUCT)) {
         CxxTemplate* outer_template = active_template;
         CxxClass* outer_template_class_definition =
@@ -19414,6 +21302,27 @@ CxxTemplate* parse_cxx_template(AccessSpec member_access) {
             tmpl->is_member_template_definition = true;
             (void)rcc_parse_cxx_qualified_conversion_definition(
                 is_inline, is_constexpr, is_consteval, loc);
+        } else if (cxx_qualified_constructor_definition_starts()) {
+            /* An out-of-class constructor definition has no return type
+             * for the member-template branch below to key on:
+             * `template<class T> shared_ptr<T>::shared_ptr(...) { }`.
+             * It must be claimed before that branch, whose return-type
+             * parse would consume the owner specialization and then
+             * misread the constructor name as a nested type. */
+            while (match(TOK_INLINE) || match(TOK_CONSTEXPR) ||
+                   match(TOK_CONSTEVAL)) {
+                if (previous()->type == TOK_INLINE) is_inline = true;
+                else if (previous()->type == TOK_CONSTEXPR) {
+                    is_constexpr = true;
+                } else {
+                    is_constexpr = true;
+                    is_consteval = true;
+                }
+            }
+            tmpl->is_constexpr = is_constexpr;
+            tmpl->is_member_template_definition = true;
+            (void)rcc_parse_cxx_qualified_constructor_definition(
+                is_inline, is_constexpr, is_consteval, loc);
         } else if (cxx_out_of_class_member_template_definition_starts()) {
             while (match(TOK_INLINE) || match(TOK_CONSTEXPR) ||
                    match(TOK_CONSTEVAL)) {
@@ -19449,7 +21358,14 @@ CxxTemplate* parse_cxx_template(AccessSpec member_access) {
         if (!tmpl->member_method) recognize_versioned_function_template(tmpl);
     }
 
-    if (tmpl->kind != TMPL_FUNCTION && cxx_class_pack_index(tmpl) < 0) {
+    /* A parameter pack of a primary class template must be the final
+     * parameter.  A partial specialization is exempt: its parameters are
+     * matched against the specialization pattern, so a pack may be
+     * followed by further parameters (libcxx's _replace_first_arg uses
+     * `template<...> class Template, typename T, typename... Args,
+     * typename U`). */
+    if (tmpl->kind != TMPL_FUNCTION && !tmpl->primary_template &&
+        cxx_class_pack_index(tmpl) < 0) {
         for (int index = 0; index < tmpl->param_count; ++index) {
             if (!tmpl->params[index].is_pack) continue;
             rcc_error(loc,
@@ -19642,12 +21558,19 @@ Type* rcc_parser_cxx_resolve_coroutine_handle(
 static CxxTemplate* find_class_template(const char* qualified_name) {
     CxxTemplate* result = find_template(qualified_name, TMPL_CLASS);
     if (result) return result;
-    if (active_template && active_template->kind == TMPL_CLASS &&
-        active_template->name && qualified_name &&
-        !strstr(qualified_name, "::") &&
-        strcmp(qualified_name, active_template->name) == 0) {
-        return active_template->primary_template
-            ? active_template->primary_template : active_template;
+    /* The class template currently being defined is not in the namespace
+     * registry yet.  It is visible through the active template itself and
+     * through the enclosing scopes of a member template: inside
+     * `template<class U> void pair<T>::take(const pair<U, T>&)`, the name
+     * `pair` must still resolve to the enclosing class template. */
+    for (CxxTemplate* scope = active_template; scope;
+         scope = scope->enclosing_template) {
+        if (scope->kind == TMPL_CLASS && scope->name && qualified_name &&
+            !strstr(qualified_name, "::") &&
+            strcmp(qualified_name, scope->name) == 0) {
+            return scope->primary_template
+                ? scope->primary_template : scope;
+        }
     }
     return NULL;
 }
@@ -20118,7 +22041,7 @@ static int cxx_function_template_candidates_for_adl(
     return lookup.templates.count;
 }
 
-static int find_function_template_candidates_absolute(
+static int find_function_template_candidates_absolute_ns(
     const char* qualified_name, CxxTemplate** results, int capacity) {
     char* buffer;
     char* component;
@@ -20145,6 +22068,72 @@ static int find_function_template_candidates_absolute(
     return namespace_function_templates(ns, component, results, capacity);
 }
 
+static int collect_class_member_function_templates(
+    CxxClass* cls, const char* member_name, CxxTemplate** results,
+    int capacity, int count, unsigned depth) {
+    if (!cls || !member_name || depth > 8u) return count;
+    for (struct CxxMember* item = cls->members; item; item = item->next) {
+        CxxMethod* method = item->method;
+        const char* source;
+        const char* leaf;
+        if (!method || !method->member_template || !method->source_name) {
+            continue;
+        }
+        source = method->source_name;
+        leaf = strrchr(source, ':');
+        leaf = leaf && leaf > source && leaf[-1] == ':' ? leaf + 1 : source;
+        if (strcmp(leaf, member_name) != 0) continue;
+        if (results && count < capacity) {
+            results[count] = method->member_template;
+        }
+        ++count;
+    }
+    for (int index = 0; index < cls->base_count; ++index) {
+        count = collect_class_member_function_templates(
+            cls->bases[index].base, member_name, results, capacity, count,
+            depth + 1u);
+    }
+    return count;
+}
+
+/* A qualified function-template name may be class-qualified rather than
+ * namespace-qualified: `ops::load(...)` where ops is a class with a
+ * member function template.  The namespace walk cannot see those, so
+ * when it finds nothing, split the name at its last component, resolve
+ * the head as a class type, and collect that class's member function
+ * templates of the leaf name. */
+static int find_function_template_candidates_absolute(
+    const char* qualified_name, CxxTemplate** results, int capacity) {
+    int count;
+    const char* separator;
+    char* owner_name;
+    Type* owner_type = NULL;
+
+    if (!qualified_name || capacity < 0 || (capacity > 0 && !results)) {
+        return 0;
+    }
+    count = find_function_template_candidates_absolute_ns(
+        qualified_name, results, capacity);
+    if (count > 0) return count;
+    separator = strrchr(qualified_name, ':');
+    if (!separator || separator <= qualified_name ||
+        separator[-1] != ':') {
+        return 0;
+    }
+    owner_name = cxx_copy_name_span(
+        qualified_name, (size_t)(separator - qualified_name - 1));
+    owner_type = rcc_parser_lookup_type(owner_name);
+    if (!owner_type) {
+        owner_type = rcc_parser_cxx_find_class_type(owner_name);
+    }
+    if (!owner_type) {
+        owner_type = rcc_parser_cxx_find_instance_class_type(owner_name);
+    }
+    if (!owner_type || !owner_type->cxx_class) return 0;
+    return collect_class_member_function_templates(
+        owner_type->cxx_class, separator + 1, results, capacity, 0, 0u);
+}
+
 /* Unlike ordinary name lookup, a function-template name denotes a candidate
  * set. Stop at the first namespace in the lexical search that contributes a
  * match, then let the call-site deduction/partial-ordering pass select one.
@@ -20160,6 +22149,26 @@ static int find_function_template_candidates(const char* qualified_name,
     if (!name || capacity < 0 || (capacity > 0 && !results)) return 0;
     globally_qualified = name[0] == ':' && name[1] == ':';
     while (name[0] == ':' && name[1] == ':') name += 2;
+    if (qualified_function_template_candidate &&
+        qualified_function_template_candidate->name) {
+        /* A class-qualified member function template call whose owner
+         * was already resolved by the qualified-member parser: the
+         * candidate set is exactly that member template. */
+        const char* candidate_name =
+            qualified_function_template_candidate->name;
+        const char* candidate_leaf = strrchr(candidate_name, ':');
+        candidate_leaf = candidate_leaf &&
+                candidate_leaf > candidate_name &&
+                candidate_leaf[-1] == ':'
+            ? candidate_leaf + 1 : candidate_name;
+        if (strcmp(candidate_name, name) == 0 ||
+            strcmp(candidate_leaf, name) == 0) {
+            if (results && capacity > 0) {
+                results[0] = qualified_function_template_candidate;
+            }
+            return 1;
+        }
+    }
     if (!strstr(name, "::")) {
         for (CxxNamespace* ns = active_namespace; ns; ns = ns->parent) {
             count = namespace_function_templates(ns, name, results, capacity);
@@ -20709,6 +22718,111 @@ Type* rcc_parser_cxx_find_class_type(const char* qualified_name) {
     return cls ? cls->type : NULL;
 }
 
+/* The pattern class type of a class template found by name, or NULL.
+ * find_class above only sees non-template classes; sema needs the
+ * pattern's method list when an operand type reached it through the
+ * plain tag registry without a C++ class link. */
+Type* rcc_parser_cxx_find_template_class_type(const char* qualified_name) {
+    CxxTemplate* tmpl = find_class_template(qualified_name);
+    return tmpl && tmpl->templated_class ? tmpl->templated_class->type
+                                         : NULL;
+}
+
+/* The canonical dependent placeholder for a type template parameter of
+ * the active template chain, or NULL when `name` is not one.  The C
+ * declarator parser uses this for the owner of a parenthesized
+ * pointer-to-member declarator (`R (C::*)(Args...)`) whose owner is a
+ * template parameter: such an owner is not in the type-name registry,
+ * so the ordinary lookup fails even though the name is a type. */
+Type* rcc_parser_cxx_template_parameter_type(const char* name) {
+    Type* type;
+    if (!name || strstr(name, "::") || !is_active_template_type(name)) {
+        return NULL;
+    }
+    type = type_struct(name);
+    type->cxx_dependent = true;
+    type->cxx_template_param_index = active_template_type_index(name);
+    type->cxx_template_param_context = active_template;
+    return type;
+}
+
+static Type* cxx_find_instance_type_in_template(CxxTemplate* tmpl,
+                                                const char* wanted) {
+    if (!tmpl || !wanted) return NULL;
+    for (int i = 0; i < tmpl->instance_count; i++) {
+        CxxClass* instance = (CxxClass*)tmpl->instances[i].instantiated;
+        const char* instance_name;
+        if (!instance || !instance->name) continue;
+        instance_name = strrchr(instance->name, ':');
+        instance_name = instance_name ? instance_name + 1 : instance->name;
+        if (strcmp(instance_name, wanted) == 0) return instance->type;
+    }
+    return NULL;
+}
+
+static Type* cxx_find_instance_type_in_namespaces(CxxNamespace* ns,
+                                                  const char* base_final,
+                                                  const char* wanted) {
+    if (!ns || !base_final || !wanted) return NULL;
+    for (int i = 0; i < ns->template_count; i++) {
+        CxxTemplate* tmpl = ns->templates[i];
+        const char* tmpl_final;
+        if (!tmpl || tmpl->kind != TMPL_CLASS || !tmpl->name) continue;
+        tmpl_final = strrchr(tmpl->name, ':');
+        tmpl_final = tmpl_final ? tmpl_final + 1 : tmpl->name;
+        if (strcmp(tmpl_final, base_final) == 0) {
+            Type* found = cxx_find_instance_type_in_template(tmpl, wanted);
+            if (found) return found;
+        }
+    }
+    for (CxxNamespace* child = ns->children; child; child = child->next) {
+        Type* found =
+            cxx_find_instance_type_in_namespaces(child, base_final, wanted);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+/* Semantic-analysis-only instance lookup: class-template instances are
+ * recorded on their template rather than in the namespace class
+ * registry, so resolve an instance tag ("ratio.__instance0") through
+ * the owning template's instance list.  Kept separate from
+ * rcc_parser_cxx_find_class_type because parse-time type lookup must
+ * not observe not-yet-completed instances. */
+Type* rcc_parser_cxx_find_instance_class_type(const char* qualified_name) {
+    const char* marker;
+    if (!qualified_name) return NULL;
+    marker = strstr(qualified_name, ".__instance");
+    if (!marker || marker == qualified_name) return NULL;
+    {
+        size_t base_length = (size_t)(marker - qualified_name);
+        char* base_name = ast_arena_alloc(base_length + 1u);
+        CxxTemplate* tmpl;
+        const char* wanted;
+        memcpy(base_name, qualified_name, base_length);
+        base_name[base_length] = '\0';
+        tmpl = find_class_template(base_name);
+        wanted = strrchr(qualified_name, ':');
+        wanted = wanted ? wanted + 1 : qualified_name;
+        if (tmpl) {
+            Type* found = cxx_find_instance_type_in_template(tmpl, wanted);
+            if (found) return found;
+        }
+        /* A class member's declaration name is not namespace-qualified
+         * ("sign_t.__instance0::value" for std::sign_t), so the owning
+         * template may live in a namespace the bare base name does not
+         * reach.  Walk the namespace tree for a class template with a
+         * matching final name component that owns such an instance. */
+        {
+            const char* base_final = strrchr(base_name, ':');
+            base_final = base_final ? base_final + 1 : base_name;
+            return cxx_find_instance_type_in_namespaces(
+                g_global_namespace, base_final, wanted);
+        }
+    }
+    return NULL;
+}
+
 void rcc_parser_cxx_complete_aggregate_type(Type* type) {
     CxxClass* cls = type ? type->cxx_class : NULL;
     if (!cls || !type->is_complete) return;
@@ -20808,6 +22922,23 @@ Stmt* rcc_parse_cxx_qualified_data_definition(
         !type_is_compatible(base_type, declaration->type)) {
         rcc_error(loc, "static data member definition type does not match '%s'",
                   declaration->name);
+    }
+    if (declaration->type &&
+        (declaration->type->kind == TYPE_STRUCT ||
+         declaration->type->kind == TYPE_UNION) &&
+        !declaration->type->is_complete &&
+        declaration->type->cxx_class &&
+        declaration->type->cxx_class->type &&
+        declaration->type->cxx_class->type->is_complete) {
+        /* The in-class declaration was parsed while the class was still
+         * incomplete, so a cv-qualified copy of the class type kept the
+         * incomplete snapshot (size 0).  Sync the completed layout from
+         * the canonical class type, preserving the copy's qualifiers. */
+        Type* canonical = declaration->type->cxx_class->type;
+        declaration->type->size = canonical->size;
+        declaration->type->align = canonical->align;
+        declaration->type->fields = canonical->fields;
+        declaration->type->is_complete = true;
     }
     if (match(TOK_ASSIGN)) {
         initializer = rcc_parser_parse_initializer();
@@ -21215,6 +23346,41 @@ static bool cxx_member_definition_template_parameters_match(
     return true;
 }
 
+/* A member definition may spell a member type as
+ * `typename Owner<...>::alias` where the alias target mentions the
+ * owner's own parameters.  That spelling is kept as a dependent member
+ * placeholder (recording the alias target directly would lose the
+ * owner instance's argument binding), while the in-class declaration
+ * records the alias target itself.  Treat the two spellings as the
+ * same type by resolving the placeholder against the owner pattern. */
+static bool cxx_member_definition_type_matches(Type* declared,
+                                               Type* defined) {
+    if (type_is_same_template_argument(declared, defined)) return true;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        Type* placeholder = attempt == 0 ? defined : declared;
+        Type* other = attempt == 0 ? declared : defined;
+        Type* resolved = NULL;
+        bool ambiguous = false;
+        bool accessible = false;
+        if (!placeholder || !placeholder->cxx_dependent ||
+            !placeholder->cxx_dependent_member_name ||
+            !placeholder->cxx_template ||
+            placeholder->cxx_template->kind != TMPL_CLASS ||
+            !placeholder->cxx_template->templated_class) {
+            continue;
+        }
+        if (cxx_class_resolve_nested_type_path(
+                placeholder->cxx_template->templated_class,
+                placeholder->cxx_dependent_member_name, NULL,
+                &resolved, &ambiguous, &accessible) &&
+            resolved &&
+            type_is_same_template_argument(other, resolved)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static Type* cxx_member_definition_return_type(Type* base_type) {
     Type* result = base_type;
     while (check(TOK_STAR) || check(TOK_AMP) || check(TOK_AND)) {
@@ -21598,6 +23764,27 @@ static bool cxx_qualified_constructor_definition_starts(void) {
     if (token && token->type == TOK_SCOPE) token = token->next;
     while (token && token->type == TOK_IDENT) {
         token = token->next;
+        /* A class template owner is spelled as a template-id:
+         * `shared_ptr<T>::shared_ptr(...)`. */
+        if (token && token->type == TOK_LT) {
+            int depth = 0;
+            for (; token; token = token->next) {
+                if (token->type == TOK_LT) {
+                    ++depth;
+                } else if (token->type == TOK_GT) {
+                    if (--depth == 0) {
+                        token = token->next;
+                        break;
+                    }
+                } else if (token->type == TOK_RSHIFT) {
+                    depth -= 2;
+                    if (depth <= 0) {
+                        token = token->next;
+                        break;
+                    }
+                }
+            }
+        }
         if (!token || token->type != TOK_SCOPE) break;
         qualified = true;
         token = token->next;
@@ -21621,6 +23808,8 @@ Stmt* rcc_parse_cxx_qualified_constructor_definition(
     char* owner_name;
     size_t owner_length;
     CxxClass* cls;
+    CxxTemplate* owner_template = NULL;
+    Type* owner_type = NULL;
     CxxMethod* selected = NULL;
     DeclList* parameters;
     bool is_variadic = false;
@@ -21634,23 +23823,51 @@ Stmt* rcc_parse_cxx_qualified_constructor_definition(
     Stmt* body;
 
     if (!cxx_qualified_constructor_definition_starts()) return NULL;
-    qualified = parse_qualified_name();
-    separator = qualified ? strrchr(qualified, ':') : NULL;
-    if (!separator || separator <= qualified || separator[-1] != ':') {
-        parser.cur = saved_cur;
-        parser.prev = saved_prev;
-        return NULL;
+    {
+        const char* owner_candidate = parse_qualified_name();
+        if (owner_candidate && check(TOK_LT)) {
+            owner_template = find_class_template(owner_candidate);
+            if (owner_template && owner_template->kind == TMPL_CLASS) {
+                owner_type = parse_class_template_specialization(
+                    owner_template, loc);
+            }
+        }
+        if (owner_type && match(TOK_SCOPE) && check(TOK_IDENT)) {
+            /* A class template owner: `shared_ptr<T>::shared_ptr(...)`.
+             * The definition belongs to the pattern class, mirroring
+             * the qualified member definition's dependent owner. */
+            member_name = advance()->value.str_val;
+            qualified = cxx_join_qualified_name(owner_candidate,
+                                                member_name);
+            cls = owner_template->templated_class;
+        } else {
+            parser.cur = saved_cur;
+            parser.prev = saved_prev;
+            owner_template = NULL;
+            owner_type = NULL;
+            qualified = parse_qualified_name();
+            separator = qualified ? strrchr(qualified, ':') : NULL;
+            if (!separator || separator <= qualified ||
+                separator[-1] != ':') {
+                parser.cur = saved_cur;
+                parser.prev = saved_prev;
+                return NULL;
+            }
+            owner_length = (size_t)(separator - qualified - 1);
+            if (owner_length == 0u) {
+                parser.cur = saved_cur;
+                parser.prev = saved_prev;
+                return NULL;
+            }
+            owner_name = cxx_copy_name_span(qualified, owner_length);
+            member_name = separator + 1;
+            cls = find_class(owner_name);
+        }
     }
-    owner_length = (size_t)(separator - qualified - 1);
-    if (owner_length == 0u) {
-        parser.cur = saved_cur;
-        parser.prev = saved_prev;
-        return NULL;
-    }
-    owner_name = cxx_copy_name_span(qualified, owner_length);
-    member_name = separator + 1;
-    cls = find_class(owner_name);
-    if (!cls || !cls->type || !cls->type->is_complete ||
+    if (!cls || !cls->type ||
+        (!cls->type->is_complete &&
+         !(owner_type && owner_type->cxx_dependent && owner_template &&
+           cls == owner_template->templated_class)) ||
         !cls->name || strcmp(member_name, cls->name) != 0) {
         parser.cur = saved_cur;
         parser.prev = saved_prev;
@@ -22036,6 +24253,7 @@ static bool cxx_conversion_target_starts(Token* token) {
         case TOK_UNION:
         case TOK_ENUM:
         case TOK_DECLTYPE:
+        case TOK_TYPENAME:
         case TOK_SCOPE:
         case TOK_IDENT:
             return true;
@@ -22248,7 +24466,7 @@ Stmt* rcc_parse_cxx_qualified_conversion_definition(
             !candidate->source_name ||
             strcmp(candidate->source_name, "operator conversion") != 0 ||
             !candidate->decl->type ||
-            !type_is_same_template_argument(
+            !cxx_member_definition_type_matches(
                 candidate->decl->type->ret_type, conversion_type) ||
             candidate->is_const != is_const ||
             candidate->is_volatile != is_volatile ||
@@ -22694,9 +24912,34 @@ static bool cxx_class_has_unresolved_dependent_base(const CxxClass* cls) {
  * a derived method.  The vtable entries retain the original CxxMethod even
  * when a base inherited that slot from one of its own bases, so scanning the
  * primary and secondary tables covers all supported inheritance paths. */
+static CxxMethod* cxx_find_inherited_virtual_destructor(
+    CxxClass* base, CxxMethod* derived, unsigned depth) {
+    CxxMethod* dtor;
+    if (!base || depth > 64u) return NULL;
+    dtor = base->destructor_method;
+    if (dtor && dtor->is_virtual &&
+        cxx_method_virtual_signature_matches(derived, dtor)) {
+        return dtor;
+    }
+    for (int index = 0; index < base->base_count; ++index) {
+        CxxMethod* inherited = cxx_find_inherited_virtual_destructor(
+            base->bases[index].base, derived, depth + 1u);
+        if (inherited) return inherited;
+    }
+    return NULL;
+}
+
 static CxxMethod* find_base_virtual_method(CxxClass* base,
                                            CxxMethod* derived) {
     if (!base || !derived) return NULL;
+    if (derived->is_destructor) {
+        /* Destructors are tracked outside the vtable array
+         * (CxxClass::destructor_method), so the slot scans below can
+         * never match one. */
+        CxxMethod* dtor = cxx_find_inherited_virtual_destructor(
+            base, derived, 0u);
+        if (dtor) return dtor;
+    }
     for (int index = 0; index < base->vtable_size; ++index) {
         CxxMethod* candidate = base->vtable[index].method;
         if (candidate && candidate->is_virtual &&
@@ -22774,6 +25017,82 @@ static void validate_class_virtual_specifiers(CxxClass* cls, SourceLoc loc) {
  * declaration.  This is deliberately a query: parsing an expression such as
  * `value < limit` must not consume tokens merely to decide whether it is a
  * declaration. */
+/* Whether `member_name` names a member function or data member (rather
+ * than a nested type) of `cls` or one of its bases.  Used to tell a
+ * static member access (`X<T>::run(p);`) from a declaration whose type
+ * is a nested type of the specialization. */
+static bool cxx_class_has_value_member(const CxxClass* cls,
+                                       const char* member_name,
+                                       unsigned depth) {
+    if (!cls || !member_name || depth > 8u) return false;
+    for (TypeParam* field = cls->fields; field; field = field->next) {
+        if (field->name && strcmp(field->name, member_name) == 0) {
+            return true;
+        }
+    }
+    for (struct CxxMember* member = cls->members; member;
+         member = member->next) {
+        if (member->decl && member->decl->name &&
+            (strcmp(member->decl->name, member_name) == 0 ||
+             (strrchr(member->decl->name, ':') &&
+              strcmp(strrchr(member->decl->name, ':') + 1,
+                     member_name) == 0))) {
+            /* Some registration paths store the member's declaration
+             * name qualified (`detail::ops::exchange` on an explicit
+             * specialization); the final component is the member name. */
+            return true;
+        }
+    }
+    for (int index = 0; index < cls->base_count; ++index) {
+        if (cxx_class_has_value_member(cls->bases[index].base,
+                                       member_name, depth + 1u)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Resolve the class denoted by a class template name for the
+ * statement probes.  While the template's own definition is still
+ * being parsed, `templated_class` has not been assigned yet (it is
+ * set from the class parser's return value); the pattern class is
+ * then the active class or one of its enclosing classes. */
+static CxxClass* cxx_template_owner_class(CxxTemplate* owner_template,
+                                          const char* owner_name) {
+    CxxClass* owner_class = owner_template
+        ? owner_template->templated_class : NULL;
+    if (!owner_class && owner_template) {
+        /* The in-progress pattern class carries no template
+         * back-pointer yet, but the template being defined is on the
+         * active template chain while its class is on the active class
+         * chain: match the two by name. */
+        bool on_active_chain = false;
+        for (CxxTemplate* scope_template = active_template; scope_template;
+             scope_template = scope_template->enclosing_template) {
+            if (scope_template == owner_template) {
+                on_active_chain = true;
+                break;
+            }
+        }
+        if (on_active_chain && owner_template->name) {
+            for (CxxClass* scope = active_class; scope;
+                 scope = scope->enclosing_class) {
+                if (scope->name &&
+                    strcmp(scope->name, owner_template->name) == 0) {
+                    owner_class = scope;
+                    break;
+                }
+            }
+        }
+    }
+    if (!owner_class && owner_name) {
+        Type* owner_type = rcc_parser_lookup_type(owner_name);
+        owner_class = owner_type ? owner_type->cxx_class : NULL;
+    }
+    if (!owner_class && owner_name) owner_class = find_class(owner_name);
+    return owner_class;
+}
+
 bool rcc_parse_cxx_type_start(void) {
     Token* saved_cur = parser.cur;
     Token* saved_prev = parser.prev;
@@ -22797,12 +25116,71 @@ bool rcc_parse_cxx_type_start(void) {
     if (check(TOK_BOOL) || check(TOK_WCHAR_T) || check(TOK_CHAR16_T) ||
         check(TOK_CHAR32_T) || check(TOK_CHAR8_T)) return true;
     if (!check(TOK_IDENT) && !check(TOK_SCOPE)) return false;
+    if (check(TOK_SCOPE) && parser.cur->next &&
+        (parser.cur->next->type == TOK_NEW ||
+         parser.cur->next->type == TOK_DELETE ||
+         parser.cur->next->type == TOK_OPERATOR)) {
+        /* `::new` / `::delete` / `::operator ...` start an expression,
+         * never a type; do not let the qualified-name probe diagnose
+         * them (it would report the operator keyword as a missing
+         * identifier). */
+        return false;
+    }
     if (cxx_qualified_class_alias_template_starts()) return true;
 
     name = parse_qualified_name();
+    if (!strstr(name, "::") && !check(TOK_LT)) {
+        /* A local variable or parameter hides a class or class template
+         * of the same name: `hash ^= ...` with a local `hash` is an
+         * expression statement, not a declaration of std::hash.  (A
+         * variable template's own definition also leaves a value
+         * binding for its name; its uses must still be seen here.) */
+        CxxParserValueBinding* binding =
+            cxx_parser_find_value_binding(name);
+        if (binding && !find_variable_template(name) &&
+            !(binding->declaration &&
+              binding->declaration->kind == DECL_FUNC)) {
+            parser.cur = saved_cur;
+            parser.prev = saved_prev;
+            return false;
+        }
+    }
     result = is_active_template_type(name) || find_class(name) != NULL ||
              find_class_template(name) != NULL ||
              rcc_parser_lookup_type(name) != NULL;
+    if (!result && active_class && !strstr(name, "::")) {
+        /* The injected class name of the active (or an enclosing) class
+         * is a type inside its own definition, but the class is only
+         * registered in its namespace once the definition completes,
+         * so the registry lookups above miss it while member bodies
+         * are being parsed. */
+        for (CxxClass* scope = active_class; scope;
+             scope = scope->enclosing_class) {
+            if (scope->name && strcmp(name, scope->name) == 0) {
+                result = true;
+                break;
+            }
+        }
+    }
+    if (!result && active_class && !strstr(name, "::")) {
+        /* A nested class or type alias of the active (or an enclosing)
+         * class also starts a declaration: `proxy p(x);` inside a
+         * member of the enclosing class template. */
+        for (CxxClass* scope = active_class; scope && !result;
+             scope = scope->enclosing_class) {
+            CxxNestedClassTemplate* nested =
+                cxx_class_find_nested_template(scope, name);
+            if (nested && nested->declaration &&
+                nested->declaration->templated_class) {
+                result = true;
+                break;
+            }
+            if (cxx_class_find_type_alias(scope, name)) {
+                result = true;
+                break;
+            }
+        }
+    }
     if (!result && check(TOK_LT) &&
         find_nested_class_template(name, NULL) != NULL) {
         result = true;
@@ -22831,6 +25209,45 @@ bool rcc_parse_cxx_type_start(void) {
                      &ambiguous, &accessible) != NULL || ambiguous;
         (void)declaring_class;
         (void)accessible;
+    }
+
+    if (result && check(TOK_LT)) {
+        /* A class template specialization followed by `::member`, where
+         * member names a member function or data member rather than a
+         * nested type, starts an expression statement (a static member
+         * access such as `detail::destroyer<T>::run(p);`), not a
+         * declaration.  Decide by token lookahead only; the tokens are
+         * restored below either way. */
+        Token* probe = parser.cur;
+        int depth = 0;
+        for (; probe; probe = probe->next) {
+            if (probe->type == TOK_LT) {
+                ++depth;
+            } else if (probe->type == TOK_GT) {
+                if (--depth == 0) {
+                    probe = probe->next;
+                    break;
+                }
+            } else if (probe->type == TOK_RSHIFT) {
+                depth -= 2;
+                if (depth <= 0) {
+                    probe = probe->next;
+                    break;
+                }
+            }
+        }
+        if (probe && probe->type == TOK_SCOPE && probe->next &&
+            probe->next->type == TOK_IDENT) {
+            const char* member_name = probe->next->value.str_val;
+            CxxTemplate* owner_template = find_class_template(name);
+            CxxClass* owner_class =
+                cxx_template_owner_class(owner_template, name);
+            if (owner_class &&
+                cxx_specialization_member_is_value(
+                    owner_template, owner_class, member_name)) {
+                result = false;
+            }
+        }
     }
 
     parser.cur = saved_cur;
@@ -22905,6 +25322,55 @@ static bool cxx_type_contains_template_parameter_index(
     return false;
 }
 
+/* Whether a type mentions a parameter of the given template in that
+ * template's own context.  A placeholder recorded while the template's
+ * pattern was parsed carries the template as its parameter context; a
+ * same-named placeholder parsed later (for example in an out-of-class
+ * member definition, whose parameters shadow the class parameters)
+ * carries the later template instead and substitutes normally, so a
+ * name-based check would over-report dependence here. */
+static bool cxx_type_references_template_context(
+    CxxTemplate* tmpl, Type* type, unsigned depth) {
+    if (!tmpl || !type || depth > 64u) return false;
+    if (type->cxx_template_param_context == tmpl &&
+        type->cxx_template_param_index >= 0) {
+        return true;
+    }
+    if ((type->kind == TYPE_PTR || type->kind == TYPE_ARRAY ||
+         type->kind == TYPE_VECTOR) &&
+        cxx_type_references_template_context(tmpl, type->base,
+                                             depth + 1u)) {
+        return true;
+    }
+    if (type->kind == TYPE_FUNC) {
+        if (cxx_type_references_template_context(tmpl, type->ret_type,
+                                                 depth + 1u)) {
+            return true;
+        }
+        for (TypeParam* parameter = type->params; parameter;
+             parameter = parameter->next) {
+            if (cxx_type_references_template_context(
+                    tmpl, parameter->type, depth + 1u)) {
+                return true;
+            }
+        }
+    }
+    if (cxx_type_references_template_context(
+            tmpl, type->cxx_dependent_alias_owner, depth + 1u) ||
+        cxx_type_references_template_context(
+            tmpl, type->cxx_dependent_class_template_owner, depth + 1u)) {
+        return true;
+    }
+    for (int index = 0; index < type->cxx_template_arg_count; ++index) {
+        if (type->cxx_template_args &&
+            cxx_type_references_template_context(
+                tmpl, type->cxx_template_args[index], depth + 1u)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static Type* cxx_substitute_dependent_alignment(
     CxxTemplate* tmpl, Type* type, Type** arguments, int argument_count,
     const int64_t* value_args, const bool* value_present) {
@@ -22966,6 +25432,8 @@ static int cxx_template_parameter_kind_for_name(
 
 static bool cxx_alignas_uses_nontype_template_parameter(void) {
     Token* token;
+    Token* previous = NULL;
+    Token* before_previous = NULL;
     int depth = 0;
     bool inside_arguments = false;
     if (!active_template || !check(TOK__ALIGNAS) || !parser.cur->next ||
@@ -22979,11 +25447,27 @@ static bool cxx_alignas_uses_nontype_template_parameter(void) {
         } else if (token->type == TOK_RPAREN) {
             if (--depth == 0) break;
         } else if (inside_arguments && token->type == TOK_IDENT) {
-            if (cxx_template_parameter_kind_for_name(
-                    active_template, token->value.str_val) == TPARAM_NONTYPE) {
+            int kind = cxx_template_parameter_kind_for_name(
+                active_template, token->value.str_val);
+            if (kind == TPARAM_NONTYPE) {
+                return true;
+            }
+            /* A type parameter used as the operand of sizeof/alignof
+             * (`alignas(sizeof(T))` on a member of a class template
+             * specialization) is an expression use, not the type form
+             * `alignas(T)`: the deferred-alignment path must take it so
+             * the value can be evaluated at instantiation. */
+            if (kind == TPARAM_TYPE && previous &&
+                ((previous->type == TOK_LPAREN && before_previous &&
+                  (before_previous->type == TOK_SIZEOF ||
+                   before_previous->type == TOK__ALIGNOF)) ||
+                 previous->type == TOK_SIZEOF ||
+                 previous->type == TOK__ALIGNOF)) {
                 return true;
             }
         }
+        before_previous = previous;
+        previous = token;
     }
     return false;
 }
@@ -23384,8 +25868,56 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
         expression = cxx_template_clone_expr_with_values(
             context, type->cxx_dependent_decltype_expr, arguments,
             argument_count, value_args, value_present);
-        if (!cxx_resolve_dependent_function_template_calls(expression, 0u) ||
-            !cxx_dependent_decltype_calls_are_viable(expression, 0u)) {
+        /* The operand is written in the scope of the function template's
+         * parameters, but by instantiation time the parser's active value
+         * bindings belong to whatever declaration is being processed, so
+         * a parameter the operand names (`decltype(v)`, or the argument
+         * of a call inside the operand) has no recorded type and the
+         * evaluation fails.  Rebind the parameters with their substituted
+         * declared types for the resolution and evaluation below. */
+        bool bound_parameters = false;
+        if (context->kind == TMPL_FUNCTION && context->func_def &&
+            context->func_def->func_params) {
+            DeclList* substituted_parameters = NULL;
+            DeclList** tail = &substituted_parameters;
+            for (DeclList* item = context->func_def->func_params;
+                 item; item = item->next) {
+                Decl* parameter = item->decl;
+                Decl* copy;
+                DeclList* entry;
+                if (!parameter || !parameter->name || !parameter->type) {
+                    continue;
+                }
+                copy = ast_arena_alloc(sizeof(*copy));
+                *copy = *parameter;
+                copy->type = substitute_template_type(
+                    context, parameter->type, arguments, argument_count,
+                    value_args, value_present);
+                if (!copy->type) continue;
+                entry = ast_arena_alloc(sizeof(*entry));
+                entry->decl = copy;
+                entry->next = NULL;
+                *tail = entry;
+                tail = &entry->next;
+            }
+            if (substituted_parameters) {
+                rcc_parser_cxx_begin_function_parameters(
+                    substituted_parameters);
+                bound_parameters = true;
+            }
+        }
+        bool calls_resolved =
+            cxx_resolve_dependent_function_template_calls(expression, 0u) &&
+            cxx_dependent_decltype_calls_are_viable(expression, 0u);
+        expression_type = calls_resolved
+            ? cxx_decltype_parsed_expression_type(
+                  expression, parser.cur ? parser.cur->loc
+                                         : (SourceLoc){"<template>", 0, 0})
+            : NULL;
+        if (bound_parameters) {
+            rcc_parser_cxx_end_function_parameters();
+        }
+        if (!calls_resolved) {
             if (cxx_expression_is_dependent(expression, context)) {
                 substituted = ast_arena_alloc(sizeof(*substituted));
                 *substituted = *type;
@@ -23396,9 +25928,16 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
             }
             return NULL;
         }
-        expression_type = cxx_decltype_parsed_expression_type(
-            expression, parser.cur ? parser.cur->loc
-                                   : (SourceLoc){"<template>", 0, 0});
+        if (expression_type) {
+            /* The operand's recorded types may still be expressed in the
+             * pattern's parameters: `decltype(v)` yields the parameter's
+             * declared type, which the expression cloner takes from the
+             * pattern declaration (`I&&`), not the substituted one.
+             * Substitute once more so the result is in instance terms. */
+            expression_type = substitute_template_type(
+                context, expression_type, arguments, argument_count,
+                value_args, value_present);
+        }
         if (!expression_type || expression_type->cxx_dependent ||
             cxx_expression_is_dependent(expression, context)) {
             substituted = ast_arena_alloc(sizeof(*substituted));
@@ -24394,7 +26933,11 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                             nested_value_expressions[nested_count] = expr_int(
                                 expanded_value, pattern_value_expression->loc);
                         } else if (cxx_expression_is_dependent(
-                                       expanded_value_expression, tmpl)) {
+                                       expanded_value_expression, tmpl) ||
+                                   (active_template &&
+                                    cxx_expression_is_dependent(
+                                        expanded_value_expression,
+                                        active_template))) {
                             nested_value_present[nested_count] = false;
                             nested_value_expressions[nested_count] =
                                 expanded_value_expression;
@@ -24424,7 +26967,8 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                     }
                     still_dependent = still_dependent ||
                         nested_pack_expansions[nested_count] ||
-                        nested_arguments[nested_count]->cxx_dependent;
+                        cxx_type_pattern_contains_dependent_component(
+                            nested_arguments[nested_count], 0u);
                     ++nested_count;
                 }
                 continue;
@@ -24472,7 +27016,34 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                 if (nested_value_valid) {
                     nested_value_present[nested_count] = true;
                 } else if (cxx_expression_is_dependent(
-                               value_expression, tmpl)) {
+                               value_expression, tmpl) ||
+                           (type->cxx_template &&
+                            cxx_expression_is_dependent(
+                                value_expression, type->cxx_template)) ||
+                           (value_expression->cxx_template_context &&
+                            value_expression->cxx_template_context != tmpl &&
+                            value_expression->cxx_template_context->kind ==
+                                TMPL_CLASS &&
+                            value_expression->cxx_template_context
+                                ->templated_class)) {
+                    /* The value belongs to another class template's
+                     * context (for example `num` in ratio's own
+                     * `ratio<num, den>` alias target, substituted here
+                     * under an outer template): its value depends on
+                     * that template's instantiation, so defer instead
+                     * of rejecting it under the wrong context. */
+                    /* Keep the partially substituted clone rather than
+                     * the original expression: the parts this context
+                     * could resolve (an enclosing class parameter mixed
+                     * into a member template's enable_if condition, say)
+                     * are already substituted in the clone, and the
+                     * later substitution runs under a member template
+                     * copy that no longer carries the enclosing
+                     * context, so it cannot redo them. */
+                    if (substituted_value_expression) {
+                        nested_value_expressions[nested_count] =
+                            substituted_value_expression;
+                    }
                     still_dependent = true;
                 } else {
                     rcc_error(value_expression->loc,
@@ -24486,7 +27057,8 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                     tmpl, type->cxx_template_args[nested_index], arguments,
                     argument_count, value_args, value_present);
                 if (!nested_arguments[nested_count]) return NULL;
-                if (nested_arguments[nested_count]->cxx_dependent) {
+                if (cxx_type_pattern_contains_dependent_component(
+                        nested_arguments[nested_count], 0u)) {
                     still_dependent = true;
                 }
             }
@@ -24675,7 +27247,8 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                     tmpl, type->cxx_template_args[nested_index], arguments,
                     argument_count, value_args, value_present);
                 if (!nested_arguments[nested_index]) return NULL;
-                if (nested_arguments[nested_index]->cxx_dependent) {
+                if (cxx_type_pattern_contains_dependent_component(
+                        nested_arguments[nested_index], 0u)) {
                     still_dependent = true;
                 }
             }
@@ -24771,7 +27344,8 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                           "parameter signature");
                 return NULL;
             }
-            if (nested_arguments[nested_index]->cxx_dependent) {
+            if (cxx_type_pattern_contains_dependent_component(
+                    nested_arguments[nested_index], 0u)) {
                 still_dependent = true;
                 break;
             }
@@ -24848,6 +27422,14 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
         base = substitute_template_type(
             tmpl, type->base, arguments, argument_count,
             value_args, value_present);
+        if (!base && type->base) {
+            /* The pointee substitution failed (e.g. it names a template
+             * parameter that is not bound yet).  Propagate the failure
+             * instead of fabricating a pointer/reference whose base is
+             * NULL, which downstream dependence checks misread as a
+             * fully substituted concrete type. */
+            return NULL;
+        }
         if (type->kind == TYPE_PTR && type->is_reference && base &&
             base->kind == TYPE_PTR && base->is_reference) {
             return type_reference(
@@ -25288,12 +27870,36 @@ static CxxMethod* substitute_template_method(CxxTemplate* tmpl,
     Type* return_type;
     bool defer_body;
     if (!method || !method->decl || !method->decl->type) return NULL;
-    parameters = substitute_template_decl_parameters(
-        tmpl, method->decl->func_params, arguments, argument_count,
-        value_args, value_present);
-    return_type = substitute_template_type(
-        tmpl, method->decl->type->ret_type, arguments, argument_count,
-        value_args, value_present);
+    if (method->member_template) {
+        /* A member function template whose signature becomes ill-formed
+         * when the enclosing class arguments are substituted (the
+         * enable_if idiom) is removed from the instantiation, not an
+         * error: substitution failure in its immediate context. */
+        bool suppress_before = g_suppress_errors;
+        int suppressed_before = g_suppressed_error_count;
+        g_suppress_errors = true;
+        parameters = substitute_template_decl_parameters(
+            tmpl, method->decl->func_params, arguments, argument_count,
+            value_args, value_present);
+        return_type = substitute_template_type(
+            tmpl, method->decl->type->ret_type, arguments, argument_count,
+            value_args, value_present);
+        g_suppress_errors = suppress_before;
+        /* The failure is local to this member: restore the suppressed
+         * error count so an enclosing speculative context does not
+         * mistake this handled SFINAE failure for its own. */
+        bool signature_failed =
+            g_suppressed_error_count != suppressed_before;
+        g_suppressed_error_count = suppressed_before;
+        if (signature_failed) return NULL;
+    } else {
+        parameters = substitute_template_decl_parameters(
+            tmpl, method->decl->func_params, arguments, argument_count,
+            value_args, value_present);
+        return_type = substitute_template_type(
+            tmpl, method->decl->type->ret_type, arguments, argument_count,
+            value_args, value_present);
+    }
     copy = cxx_method_new(cxx_method_source_name(method), return_type, parameters,
                           method->decl->func_body, method->decl->loc);
     copy->decl->type->variadic = method->decl->type->variadic;
@@ -25401,7 +28007,7 @@ static CxxMethod* substitute_template_method(CxxTemplate* tmpl,
         tmpl->kind == TMPL_CLASS && method->decl->func_body &&
         !method->member_template && !method->is_constructor &&
         !method->is_destructor && !method->is_defaulted &&
-        !method->is_virtual && !method->is_constexpr &&
+        !method->is_virtual &&
         !method->decl->func_is_consteval &&
         !method->decl->func_is_auto_return &&
         !method->decl->func_is_decltype_auto_return;
@@ -27012,6 +29618,24 @@ static Type* instantiate_class_template_for_owner(
             ? arguments && arguments[index]
                 ? arguments[index] : parameter->type
             : NULL;
+        if (parameter->kind == TPARAM_NONTYPE && non_type_argument_type &&
+            non_type_argument_type->cxx_dependent &&
+            non_type_argument_type->cxx_template_param_index >= 0 &&
+            arguments &&
+            non_type_argument_type->cxx_template_param_index <
+                argument_count &&
+            arguments[non_type_argument_type->cxx_template_param_index] &&
+            !arguments[non_type_argument_type->cxx_template_param_index]
+                 ->cxx_dependent) {
+            /* The argument's recorded type is the parameter's declared
+             * type naming one of this template's own type parameters
+             * (the `T` in `template<typename T, T N>`), left in pattern
+             * form by specialization deduction, which fills in only the
+             * value.  The instance's own type argument for that
+             * parameter is the argument's effective type. */
+            non_type_argument_type =
+                arguments[non_type_argument_type->cxx_template_param_index];
+        }
         bool non_type_pointer_argument = non_type_argument_type &&
             non_type_argument_type->kind == TYPE_PTR &&
             !non_type_argument_type->is_reference &&
@@ -27285,6 +29909,7 @@ static Type* instantiate_class_template_for_owner(
     instance = cxx_class_new(ast_arena_strdup(tag), loc);
     instance->is_struct = definition->is_struct;
     instance->is_union = definition->is_union;
+    instance->is_anonymous_aggregate = definition->is_anonymous_aggregate;
     if (instance->is_union) {
         instance->type = type_union(instance->name);
         instance->type->cxx_class = instance;
@@ -27388,6 +30013,90 @@ static Type* instantiate_class_template_for_owner(
                        sizeof(bool) * (size_t)actual_pack_count);
             }
         }
+    }
+    if (!instance_to_complete && instance_cache_index < 0) {
+        /* Reserve the instance record before the body is substituted.
+         * Substituting a member can instantiate this same template
+         * again (a member alias naming another specialization, for
+         * example); without a reserved slot the nested instantiation
+         * would mint the same ".__instanceN" tag from the not yet
+         * incremented count and register a second set of static data
+         * members under identical names.  The recording block at the
+         * end of this function rewrites these fields with the same
+         * values once substitution completes. */
+        instance_cache_index = tmpl->instance_count;
+        tmpl->instances = ast_arena_grow(
+            tmpl->instances,
+            sizeof(tmpl->instances[0]) * (size_t)tmpl->instance_count,
+            sizeof(tmpl->instances[0]) * (size_t)(tmpl->instance_count + 1));
+        ++tmpl->instance_count;
+        tmpl->instances[instance_cache_index].args =
+            instance->template_args;
+        tmpl->instances[instance_cache_index].value_args = NULL;
+        tmpl->instances[instance_cache_index].value_present = NULL;
+        tmpl->instances[instance_cache_index].pack_args = NULL;
+        tmpl->instances[instance_cache_index].pack_values = NULL;
+        tmpl->instances[instance_cache_index].pack_value_present = NULL;
+        tmpl->instances[instance_cache_index].pack_offsets = NULL;
+        tmpl->instances[instance_cache_index].pack_counts = NULL;
+        tmpl->instances[instance_cache_index].pack_count = 0;
+        if (has_value_parameters) {
+            tmpl->instances[instance_cache_index].value_args =
+                ast_arena_alloc(sizeof(int64_t) * (size_t)argument_count);
+            tmpl->instances[instance_cache_index].value_present =
+                ast_arena_alloc(sizeof(bool) * (size_t)argument_count);
+            memcpy(tmpl->instances[instance_cache_index].value_args,
+                   value_args, sizeof(int64_t) * (size_t)argument_count);
+            memcpy(tmpl->instances[instance_cache_index].value_present,
+                   value_present, sizeof(bool) * (size_t)argument_count);
+        }
+        if (pack_index >= 0) {
+            int actual_pack_count = tmpl->is_local_class_template &&
+                    tmpl->pending_pack_count >= 0
+                ? tmpl->pending_pack_count : argument_count - pack_index;
+            tmpl->instances[instance_cache_index].pack_count =
+                actual_pack_count;
+            if (actual_pack_count > 0 &&
+                (tmpl->params[pack_index].kind == TPARAM_TYPE ||
+                 tmpl->params[pack_index].kind == TPARAM_TEMPLATE ||
+                 tmpl->params[pack_index].is_auto)) {
+                Type** pack_args = tmpl->is_local_class_template &&
+                        tmpl->pending_pack_count >= 0
+                    ? tmpl->pending_pack_args : arguments + pack_index;
+                tmpl->instances[instance_cache_index].pack_args =
+                    ast_arena_alloc(
+                        sizeof(Type*) * (size_t)actual_pack_count);
+                memcpy(tmpl->instances[instance_cache_index].pack_args,
+                       pack_args, sizeof(Type*) * (size_t)actual_pack_count);
+            }
+            if (actual_pack_count > 0 &&
+                tmpl->params[pack_index].kind == TPARAM_NONTYPE) {
+                int64_t* pack_values = tmpl->is_local_class_template &&
+                        tmpl->pending_pack_count >= 0
+                    ? tmpl->pending_pack_values
+                    : (int64_t*)value_args + pack_index;
+                bool* pack_value_present = tmpl->is_local_class_template &&
+                        tmpl->pending_pack_count >= 0
+                    ? tmpl->pending_pack_value_present
+                    : (bool*)value_present + pack_index;
+                tmpl->instances[instance_cache_index].pack_values =
+                    ast_arena_alloc(
+                        sizeof(int64_t) * (size_t)actual_pack_count);
+                tmpl->instances[instance_cache_index].pack_value_present =
+                    ast_arena_alloc(
+                        sizeof(bool) * (size_t)actual_pack_count);
+                memcpy(tmpl->instances[instance_cache_index].pack_values,
+                       pack_values,
+                       sizeof(int64_t) * (size_t)actual_pack_count);
+                memcpy(tmpl->instances[instance_cache_index]
+                           .pack_value_present,
+                       pack_value_present,
+                       sizeof(bool) * (size_t)actual_pack_count);
+            }
+        }
+        tmpl->instances[instance_cache_index].arg_count = argument_count;
+        tmpl->instances[instance_cache_index].owner_class = owner_class;
+        tmpl->instances[instance_cache_index].instantiated = instance;
     }
     if (tmpl->primary_template &&
         tmpl->specialization_arg_count ==
@@ -27835,6 +30544,11 @@ static Type* instantiate_class_template_for_owner(
             field->is_bitfield, field->bit_width, field->is_static,
             field->is_deprecated, field->deprecated_message,
             field->cxx_no_unique_address);
+        if (field->cxx_from_anonymous_aggregate) {
+            TypeParam* tail = instance->fields;
+            while (tail && tail->next) tail = tail->next;
+            if (tail) tail->cxx_from_anonymous_aggregate = true;
+        }
     }
     register_instantiated_class_static_fields(instance, definition);
     for (struct CxxMember* member = definition->members; member;
@@ -27878,6 +30592,14 @@ static Type* instantiate_class_template_for_owner(
         int constructor_ordinal = 0;
         for (CxxConstructorInfo* constructor = definition->constructors;
              constructor; constructor = constructor->next) {
+        /* An inherited constructor has no member declaration in the
+         * pattern (it is a synthesized record only), so a copy made here
+         * would have no method and could never be selected.  The instance
+         * re-materializes its own inherited constructors from its concrete
+         * bases in complete_cxx_default_member_initializers, exactly like
+         * a non-template class.  Skipping also keeps constructor_ordinal
+         * aligned with the instance's constructor members. */
+        if (constructor->is_inherited) continue;
         CxxConstructorInfo* copy = ast_arena_alloc(sizeof(*copy));
         CxxConstructorInfo** tail = &instance->constructors;
         CxxConstructorInitializer** initializer_tail;
@@ -29779,6 +32501,94 @@ static int cxx_class_specialization_pattern_index(
     return argument_index - expansion_count + 1;
 }
 
+/* A partial specialization may omit trailing primary parameters (for
+ * example `iterator_traits<T*>` for a primary `iterator_traits<I,
+ * class = void>`). It matches only when every omitted argument equals
+ * that primary parameter's default, substituted with the actual
+ * arguments; a non-default trailing argument selects the primary. */
+static bool cxx_class_specialization_trailing_defaults_match(
+    CxxTemplate* primary, const CxxTemplate* specialization,
+    Type** arguments, const int64_t* values, const bool* value_present,
+    int argument_count) {
+    int pattern_count;
+    if (!primary || !specialization) return false;
+    pattern_count = specialization->specialization_arg_count;
+    if (pattern_count < 0 || pattern_count >= argument_count) return false;
+    for (int index = pattern_count; index < argument_count; ++index) {
+        TemplateParam* parameter;
+        if (index >= primary->param_count) return false;
+        parameter = &primary->params[index];
+        if (parameter->is_pack || !parameter->has_default) return false;
+        if (parameter->kind == TPARAM_TYPE) {
+            Type* expected;
+            bool suppress_before = g_suppress_errors;
+            int suppressed_before = g_suppressed_error_count;
+            if (!parameter->default_type || !arguments ||
+                !arguments[index]) {
+                return false;
+            }
+            g_suppress_errors = true;
+            expected = substitute_template_type(
+                primary, parameter->default_type, arguments,
+                argument_count, values, value_present);
+            g_suppress_errors = suppress_before;
+            bool default_failed =
+                g_suppressed_error_count != suppressed_before;
+            g_suppressed_error_count = suppressed_before;
+            if (!expected || default_failed) {
+                return false;
+            }
+            if (!type_is_same_template_argument(expected,
+                                                 arguments[index])) {
+                return false;
+            }
+        } else if (parameter->kind == TPARAM_NONTYPE) {
+            CxxTemplate* context = parameter->default_context
+                ? parameter->default_context : primary;
+            Expr* cloned;
+            int64_t expected_value;
+            bool suppress_before = g_suppress_errors;
+            int suppressed_before = g_suppressed_error_count;
+            if (!parameter->default_value || !value_present ||
+                !value_present[index]) {
+                return false;
+            }
+            g_suppress_errors = true;
+            cloned = cxx_template_clone_expr_with_values(
+                context, parameter->default_value, arguments,
+                argument_count, values, value_present);
+            g_suppress_errors = suppress_before;
+            bool clone_failed =
+                g_suppressed_error_count != suppressed_before;
+            g_suppressed_error_count = suppressed_before;
+            if (!cloned || clone_failed ||
+                !eval_template_integer_expression(
+                    cloned, context, values, value_present,
+                    &expected_value) ||
+                expected_value != values[index]) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool cxx_class_specialization_has_pack_pattern(
+    const CxxTemplate* specialization) {
+    if (!specialization || !specialization->specialization_arg_pack_expansions) {
+        return false;
+    }
+    for (int index = 0; index < specialization->specialization_arg_count;
+         ++index) {
+        if (specialization->specialization_arg_pack_expansions[index]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int cxx_template_constraint_relation(
     CxxTemplate* left, CxxTemplate* right, bool* comparable);
 
@@ -30634,6 +33444,104 @@ static bool cxx_expression_is_dependent(
                 }
             }
         }
+        /* A name that denotes a static data member of the class template
+         * currently being defined is value-dependent: its initializer is
+         * substituted with the class arguments, so an immediate constant
+         * evaluation (for example in an alias template argument such as
+         * `conditional_t<!all_categories, ...>`) must defer to
+         * instantiation. */
+        {
+            const char* member_name = strrchr(expression->ident_name, ':');
+            member_name = member_name ? member_name + 1
+                                      : expression->ident_name;
+            for (CxxClass* cls = active_class; cls;
+                 cls = cls->enclosing_class) {
+                bool class_is_pattern = false;
+                for (const CxxTemplate* scope = expression_template; scope;
+                     scope = scope->enclosing_template) {
+                    /* While the class body is still being parsed the
+                     * template's class_def/templated_class links are not
+                     * assigned yet, so also accept the class's own
+                     * back-pointer to its template. */
+                    if (scope == cls->templ ||
+                        scope->templated_class == cls ||
+                        scope->class_def == cls ||
+                        (scope->kind == TMPL_CLASS && scope->name &&
+                         cls->name &&
+                         strcmp(scope->name, cls->name) == 0)) {
+                        class_is_pattern = true;
+                        break;
+                    }
+                }
+                if (!class_is_pattern) continue;
+                for (struct CxxMember* member = cls->members; member;
+                     member = member->next) {
+                    const char* declared_name;
+                    if (!member->is_static || !member->decl ||
+                        !member->decl->name) continue;
+                    declared_name = strrchr(member->decl->name, ':');
+                    declared_name = declared_name ? declared_name + 1
+                                                  : member->decl->name;
+                    if (strcmp(declared_name, member_name) == 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        /* An identifier bound to a parameter or local whose declared
+         * type is dependent (a function template's `ForwardIt first`,
+         * dereferenced as `*first`) makes the expression dependent
+         * even though its name matches no template parameter. */
+        {
+            Decl* declaration = expression->ident_decl;
+            Type* declared_type = expression->type;
+            if (!declaration) {
+                CxxParserValueBinding* binding =
+                    cxx_parser_find_value_binding(expression->ident_name);
+                declaration = binding ? binding->declaration : NULL;
+            }
+            if (!declared_type && declaration) {
+                declared_type = declaration->type;
+            }
+            if (!declared_type) {
+                /* Locals declared with a dependent type are not always
+                 * reachable through the value-binding stack (dependent
+                 * local declarations register elsewhere), but the
+                 * expression-type walk finds their declared type. */
+                declared_type = cxx_parser_expression_type(
+                    (Expr*)expression);
+            }
+            if (cxx_type_pattern_contains_dependent_component(
+                    declared_type, 0u)) {
+                return true;
+            }
+        }
+        /* A constexpr variable's value is dependent when its
+         * initializer is: a variable template specialization such as
+         * `is_cons_v<int, C>` stands for `is_cons<int, C>::value`, and
+         * a function template's local `constexpr int pointer_kind =
+         * is_object_pointer<plain_type>::value ? 1 : 0;` likewise
+         * cannot be folded until the enclosing template's arguments
+         * are known.  Variable template instances are the synthetic
+         * `__rcc_variable_template_<n>_<name>` declarations; locals
+         * and namespace-scope variables carry var_is_constexpr. */
+        {
+            Decl* declaration = expression->ident_decl;
+            if (!declaration) {
+                CxxParserValueBinding* binding =
+                    cxx_parser_find_value_binding(expression->ident_name);
+                declaration = binding ? binding->declaration : NULL;
+            }
+            if (declaration && declaration->kind == DECL_VAR &&
+                declaration->var_init &&
+                (declaration->var_is_constexpr ||
+                 (declaration->name &&
+                  strncmp(declaration->name, "__rcc_variable_template_",
+                          strlen("__rcc_variable_template_")) == 0)) &&
+                cxx_expression_is_dependent(declaration->var_init, tmpl)) {
+                return true;
+            }
+        }
         return false;
     }
     if (expression->kind == EXPR_MEMBER && expression->member_base &&
@@ -30656,7 +33564,10 @@ static bool cxx_expression_is_dependent(
         (cxx_expression_is_dependent(expression->member_base,
                                      expression_template) ||
          cxx_type_pattern_contains_dependent_component(
-             expression->member_base->type, 0u))) {
+             expression->member_base->type
+                 ? expression->member_base->type
+                 : cxx_parser_expression_type(expression->member_base),
+             0u))) {
             return true;
     }
     if (expression->kind == EXPR_SIZEOF &&
@@ -30724,8 +33635,25 @@ static bool cxx_expression_is_dependent(
             return cxx_expression_is_dependent(
                 expression->unary_operand, expression_template);
         case EXPR_CAST:
+            /* A cast to a dependent type is itself dependent even when
+             * its operand mentions no parameter name directly:
+             * `*static_cast<I&&>(value)` inside a template. */
+            return (expression->cast_type &&
+                    cxx_type_pattern_contains_dependent_component(
+                        expression->cast_type, 0u)) ||
+                cxx_expression_is_dependent(
+                    expression->cast_expr, expression_template);
+        case EXPR_INDEX:
+            /* A subscript on a dependent base (`first[i]` for an
+             * iterator parameter) has a dependent element type even
+             * though the parser cannot name it. */
             return cxx_expression_is_dependent(
-                expression->cast_expr, expression_template);
+                       expression->index_base, expression_template) ||
+                cxx_expression_is_dependent(
+                    expression->index_expr, expression_template) ||
+                cxx_type_pattern_contains_dependent_component(
+                    cxx_parser_expression_type(expression->index_base),
+                    0u);
         case EXPR_ADD:
         case EXPR_SUB:
         case EXPR_MUL:
@@ -30742,6 +33670,7 @@ static bool cxx_expression_is_dependent(
         case EXPR_GT:
         case EXPR_LE:
         case EXPR_GE:
+        case EXPR_SPACESHIP:
         case EXPR_AND:
         case EXPR_OR:
         case EXPR_CXX_MEMBER_PTR_DOT:
@@ -30761,6 +33690,14 @@ static bool cxx_expression_is_dependent(
             if (expression->cxx_dependent_function_template_call) {
                 CxxDependentFunctionTemplateCall* deferred =
                     expression->cxx_dependent_function_template_call;
+                if (deferred->candidate_count <= 0 &&
+                    deferred->unresolved_name) {
+                    return cxx_function_template_call_is_dependent(
+                        expression->call_args,
+                        deferred->unresolved_explicit_arguments,
+                        deferred->unresolved_explicit_argument_count,
+                        true, expression_template);
+                }
                 return cxx_candidate_function_template_call_is_dependent(
                     expression->call_args,
                     deferred->candidate_explicit_arguments,
@@ -30799,6 +33736,11 @@ static bool cxx_expression_is_dependent(
 bool rcc_parser_cxx_expression_is_dependent(const Expr* expression) {
     const CxxTemplate* tmpl = expression && expression->cxx_template_context
         ? expression->cxx_template_context : active_template;
+    return cxx_expression_is_dependent(expression, tmpl);
+}
+
+bool rcc_parser_cxx_expression_is_dependent_for_template(
+    const Expr* expression, const CxxTemplate* tmpl) {
     return cxx_expression_is_dependent(expression, tmpl);
 }
 
@@ -31477,10 +34419,26 @@ static Type* cxx_instantiate_dependent_class_template(
             rcc_error(loc, "dependent class specialization state is too large");
             return NULL;
         }
-        bool matches = specialization && specialization->templated_class &&
-            cxx_class_specialization_pattern_layout(
-                specialization, argument_count, pattern_indices,
+        int match_argument_count = argument_count;
+        bool matches = specialization && specialization->templated_class;
+        if (matches &&
+            !cxx_class_specialization_has_pack_pattern(specialization) &&
+            specialization->specialization_arg_count >= 0 &&
+            specialization->specialization_arg_count < argument_count) {
+            if (cxx_class_specialization_trailing_defaults_match(
+                    tmpl, specialization, arguments, values,
+                    value_present, argument_count)) {
+                match_argument_count =
+                    specialization->specialization_arg_count;
+            } else {
+                matches = false;
+            }
+        }
+        if (matches) {
+            matches = cxx_class_specialization_pattern_layout(
+                specialization, match_argument_count, pattern_indices,
                 &expansion_index, &expansion_count);
+        }
         bool full_specialization = matches &&
             specialization->param_count == 0;
         int specificity = full_specialization ? 100000 : 0;
@@ -31512,7 +34470,8 @@ static Type* cxx_instantiate_dependent_class_template(
         }
 
         for (int argument_index = 0;
-             matches && argument_index < argument_count; ++argument_index) {
+             matches && argument_index < match_argument_count;
+             ++argument_index) {
             int pattern_index = pattern_indices[argument_index];
             bool is_pack_expansion = pattern_index == expansion_index;
             int parameter_index = pack_index >= 0 &&
@@ -31540,6 +34499,44 @@ static Type* cxx_instantiate_dependent_class_template(
                         candidate_arguments, &candidate_pack_count,
                         NULL, &specificity);
                 } else {
+                    if (pattern && pattern->cxx_alias_sfinae_template) {
+                        /* Folded alias-template-id pattern (void_t):
+                         * validate its recorded dependent arguments by
+                         * substitution; failure is not a match. */
+                        bool suppress_before = g_suppress_errors;
+                        int suppressed_before = g_suppressed_error_count;
+                        bool sfinae_failed = false;
+                        g_suppress_errors = true;
+                        for (int sfinae_index = 0;
+                             sfinae_index <
+                                 pattern->cxx_alias_sfinae_arg_count;
+                             ++sfinae_index) {
+                            if (!substitute_template_type(
+                                    specialization,
+                                    pattern->cxx_alias_sfinae_args[
+                                        sfinae_index],
+                                    candidate_arguments,
+                                    specialization->param_count,
+                                    candidate_values,
+                                    candidate_value_present)) {
+                                sfinae_failed = true;
+                                break;
+                            }
+                        }
+                        g_suppress_errors = suppress_before;
+                        /* Restore the count: failures handled inside
+                         * nested speculative substitutions (a rejected
+                         * inner partial specialization, say) must not
+                         * leak into this check or any enclosing one. */
+                        if (g_suppressed_error_count != suppressed_before) {
+                            sfinae_failed = true;
+                        }
+                        g_suppressed_error_count = suppressed_before;
+                        if (sfinae_failed) {
+                            matches = false;
+                            break;
+                        }
+                    }
                     if (pattern && pattern->cxx_dependent &&
                         (pattern->cxx_dependent_member_name ||
                          pattern->cxx_dependent_alias_template ||
@@ -31689,7 +34686,7 @@ static Type* cxx_instantiate_dependent_class_template(
         if (!matches) continue;
         if (!full_specialization) {
             for (int argument_index = 0; matches &&
-                 argument_index < argument_count; ++argument_index) {
+                 argument_index < match_argument_count; ++argument_index) {
                 int parameter_index = pack_index >= 0 &&
                         argument_index >= pack_index
                     ? pack_index : argument_index;
@@ -31734,14 +34731,15 @@ static Type* cxx_instantiate_dependent_class_template(
                     continue;
                 }
                 if (function_type_pack &&
-                    parameter_index == specialization_pack_index &&
                     specialization->params[parameter_index].kind ==
                         TPARAM_TYPE &&
                     specialization->params[parameter_index].is_pack) {
+                    /* See the owner-type selection loop: a pack
+                     * deduced from a nested expansion need not be
+                     * the final parameter here. */
                     continue;
                 }
                 if (nested_template_id_pack &&
-                    parameter_index == specialization_pack_index &&
                     specialization->params[parameter_index].kind ==
                         TPARAM_TYPE &&
                     specialization->params[parameter_index].is_pack) {
@@ -31780,9 +34778,10 @@ static Type* cxx_instantiate_dependent_class_template(
                     cxx_class_pack_index(specialization) +
                     candidate_pack_count;
             } else if (function_type_pack || nested_template_id_pack) {
-                candidate_argument_count =
-                    cxx_class_pack_index(specialization) +
-                    candidate_pack_count;
+                int pack_index = cxx_class_pack_index(specialization);
+                candidate_argument_count = pack_index >= 0
+                    ? pack_index + candidate_pack_count
+                    : specialization->param_count;
             }
             bool candidate_dominates = selected &&
                 cxx_class_specialization_rank_dominates(
@@ -32015,6 +35014,13 @@ static Type* parse_class_template_specialization_with_owner_type(
         return type_int;
     }
     expect(TOK_LT, "<");
+    /* An empty argument list directly followed by another template close
+     * (`equal_to<>` as the last parameter default) lexes as a single
+     * TOK_RSHIFT; split it so the emptiness check below sees this list's
+     * own '>' and the outer close survives for its owner. */
+    if (check(TOK_RSHIFT)) {
+        (void)rcc_parser_cxx_split_template_close();
+    }
     if (!check(TOK_GT)) {
         do {
             if ((size_t)argument_count == argument_capacity) {
@@ -32532,10 +35538,26 @@ static Type* parse_class_template_specialization_with_owner_type(
         int candidate_pack_count = 0;
         bool function_type_pack = false;
         bool nested_template_id_pack = false;
-        bool matches = specialization &&
-            cxx_class_specialization_pattern_layout(
-                specialization, argument_count, pattern_indices,
+        int match_argument_count = argument_count;
+        bool matches = specialization != NULL;
+        if (matches &&
+            !cxx_class_specialization_has_pack_pattern(specialization) &&
+            specialization->specialization_arg_count >= 0 &&
+            specialization->specialization_arg_count < argument_count) {
+            if (cxx_class_specialization_trailing_defaults_match(
+                    tmpl, specialization, arguments, values,
+                    value_present, argument_count)) {
+                match_argument_count =
+                    specialization->specialization_arg_count;
+            } else {
+                matches = false;
+            }
+        }
+        if (matches) {
+            matches = cxx_class_specialization_pattern_layout(
+                specialization, match_argument_count, pattern_indices,
                 &expansion_index, &expansion_count);
+        }
         int specificity = specialization && specialization->param_count == 0
             ? 100000 : 0;
         if (matches && specialization->param_count > 0) {
@@ -32557,7 +35579,7 @@ static Type* parse_class_template_specialization_with_owner_type(
             }
         }
         for (int argument_index = 0; matches &&
-             argument_index < argument_count; ++argument_index) {
+             argument_index < match_argument_count; ++argument_index) {
             int pattern_index = pattern_indices[argument_index];
             bool is_pack_expansion = pattern_index == expansion_index;
             int parameter_index = pack_index >= 0 &&
@@ -32624,8 +35646,47 @@ static Type* parse_class_template_specialization_with_owner_type(
                         specialization_arguments, &candidate_pack_count,
                         NULL, &specificity);
                 } else {
+                    if (matches && pattern &&
+                        pattern->cxx_alias_sfinae_template) {
+                        /* A folded alias-template-id pattern (void_t)
+                         * matches only if its recorded dependent
+                         * arguments remain well-formed after
+                         * substitution; an ill-formed argument is a
+                         * substitution failure, not an error. */
+                        bool suppress_before = g_suppress_errors;
+                        int suppressed_before = g_suppressed_error_count;
+                        bool sfinae_failed = false;
+                        g_suppress_errors = true;
+                        for (int sfinae_index = 0;
+                             sfinae_index <
+                                 pattern->cxx_alias_sfinae_arg_count;
+                             ++sfinae_index) {
+                            if (!substitute_template_type(
+                                    specialization,
+                                    pattern->cxx_alias_sfinae_args[
+                                        sfinae_index],
+                                    specialization_arguments,
+                                    specialization->param_count,
+                                    specialization_values,
+                                    specialization_value_present)) {
+                                sfinae_failed = true;
+                                break;
+                            }
+                        }
+                        g_suppress_errors = suppress_before;
+                        if (g_suppressed_error_count != suppressed_before) {
+                            sfinae_failed = true;
+                        }
+                        g_suppressed_error_count = suppressed_before;
+                        if (sfinae_failed) {
+                            matches = false;
+                            break;
+                        }
+                    }
                     bool pattern_was_substituted = false;
-                    if (pattern && pattern->cxx_dependent &&
+                    if (pattern &&
+                        (pattern->cxx_dependent ||
+                         pattern->cxx_dependent_alias_template) &&
                         (pattern->cxx_dependent_member_name ||
                          pattern->cxx_dependent_alias_template ||
                          pattern->cxx_dependent_class_template_owner ||
@@ -32641,8 +35702,10 @@ static Type* parse_class_template_specialization_with_owner_type(
                             specialization->param_count, specialization_values,
                             specialization_value_present);
                         g_suppress_errors = suppress_before;
-                        if (!resolved_pattern ||
-                            g_suppressed_error_count != suppressed_before) {
+                        bool pattern_failed =
+                            g_suppressed_error_count != suppressed_before;
+                        g_suppressed_error_count = suppressed_before;
+                        if (!resolved_pattern || pattern_failed) {
                             matches = false;
                             break;
                         }
@@ -32679,7 +35742,8 @@ static Type* parse_class_template_specialization_with_owner_type(
             }
         }
         for (int argument_index = 0;
-             matches && argument_index < argument_count; ++argument_index) {
+             matches && argument_index < match_argument_count;
+             ++argument_index) {
             int parameter_index = pack_index >= 0 &&
                     argument_index >= pack_index
                 ? pack_index : argument_index;
@@ -32715,10 +35779,15 @@ static Type* parse_class_template_specialization_with_owner_type(
                     continue;
                 }
                 if ((function_type_pack || nested_template_id_pack) &&
-                    parameter_index == specialization_pack_index &&
                     specialization->params[parameter_index].kind ==
                         TPARAM_TYPE &&
                     specialization->params[parameter_index].is_pack) {
+                    /* A pack deduced from a nested (template-id or
+                     * function-type) expansion need not be the final
+                     * parameter of a partial specialization, so
+                     * cxx_class_pack_index does not identify it; its
+                     * elements live in pack storage, not in
+                     * specialization_arguments. */
                     continue;
                 }
                 if (specialization->params[parameter_index].kind ==
@@ -32735,9 +35804,11 @@ static Type* parse_class_template_specialization_with_owner_type(
                         cxx_class_pack_index(specialization) +
                         candidate_pack_count;
                 } else if (function_type_pack || nested_template_id_pack) {
-                    candidate_argument_count =
-                        cxx_class_pack_index(specialization) +
-                        candidate_pack_count;
+                    int pack_index =
+                        cxx_class_pack_index(specialization);
+                    candidate_argument_count = pack_index >= 0
+                        ? pack_index + candidate_pack_count
+                        : specialization->param_count;
                 }
                 for (int pattern_index = 0;
                      matches && pattern_index <
@@ -33617,11 +36688,30 @@ static bool cxx_function_template_resolve_dependent_static_integer_members(
         CxxClass* owner = cxx_function_template_dependent_member_owner(
             function_template, expression->ident_name, arguments,
             &member_name);
+        if (!owner && function_template->kind == TMPL_CLASS &&
+            function_template->templated_class &&
+            !strstr(expression->ident_name, "::") &&
+            cxx_template_class_declares_member_name(
+                function_template->templated_class,
+                expression->ident_name)) {
+            /* An unqualified name denoting a static member of the class
+             * template whose substitution is in progress — ratio's own
+             * `na` in `ratio_gcd<na, da>` inside ratio — has the pattern
+             * class as its owner. */
+            owner = function_template->templated_class;
+            member_name = expression->ident_name;
+        }
         if (owner && member_name) {
             CxxTemplateStaticMemberLookup lookup =
                 cxx_template_lookup_static_member(owner, member_name);
             Decl* declaration = lookup.declaration;
-            if (declaration && lookup.accessible && !lookup.ambiguous &&
+            /* The lookup reports only public members as accessible,
+             * which models access from outside the class.  A name
+             * written inside the class template's own body may use its
+             * private static members as well. */
+            bool accessible = lookup.accessible ||
+                owner == function_template->templated_class;
+            if (declaration && accessible && !lookup.ambiguous &&
                 declaration->kind == DECL_VAR &&
                 declaration->var_is_constexpr && declaration->var_init &&
                 declaration->type && type_is_integer(declaration->type)) {
@@ -37566,6 +40656,32 @@ static bool cxx_function_template_deduce_zipped_parameter_pack(
     return true;
 }
 
+/* Whether an identifier argument names a local whose initializer is
+ * dependent — the case of an `auto` local deduced from a dependent
+ * expression, whose own type the parser cannot know yet. */
+static bool cxx_argument_ident_initializer_is_dependent(
+    Expr* argument, CxxTemplate* tmpl) {
+    Decl* declaration;
+    CxxParserValueBinding* binding;
+    if (!argument || argument->kind != EXPR_IDENT ||
+        !argument->ident_name) {
+        return false;
+    }
+    declaration = argument->ident_decl;
+    if (!declaration) {
+        binding = cxx_parser_find_value_binding(argument->ident_name);
+        declaration = binding ? binding->declaration : NULL;
+    }
+    if (!declaration || declaration->kind != DECL_VAR ||
+        !declaration->var_init) {
+        return false;
+    }
+    return cxx_expression_is_dependent(declaration->var_init, tmpl) ||
+           (active_template &&
+            cxx_expression_is_dependent(declaration->var_init,
+                                        active_template));
+}
+
 static bool deduce_function_template_arguments(CxxTemplate* tmpl,
                                                ExprList* call_arguments,
                                                Type** template_arguments,
@@ -37788,6 +40904,36 @@ static bool deduce_function_template_arguments(CxxTemplate* tmpl,
             continue;
         }
         if (!actual) {
+            /* A dependent argument whose type the parser cannot know yet
+             * (for example a member call on a type-parameter object,
+             * `p.operator->()` inside to_address) is a non-deduced context
+             * for this parameter: the call is rechecked when the enclosing
+             * template is instantiated with concrete arguments. */
+            if (argument->expr &&
+                (cxx_expression_is_dependent(argument->expr, tmpl) ||
+                 (active_template &&
+                  cxx_expression_is_dependent(argument->expr,
+                                              active_template)) ||
+                 /* An `auto` local deduced from a dependent initializer
+                  * (for example `const auto left = a.get();` inside a
+                  * function template) has no parser-known type yet, but
+                  * its value is dependent: treat it as a non-deduced
+                  * context just like a dependent expression. */
+                 cxx_argument_ident_initializer_is_dependent(
+                     argument->expr, tmpl) ||
+                 (argument->expr->kind == EXPR_CALL &&
+                  argument->expr->call_func &&
+                  (argument->expr->call_func->kind == EXPR_MEMBER ||
+                   argument->expr->call_func->kind == EXPR_PTR_MEMBER) &&
+                  argument->expr->call_func->member_base &&
+                  cxx_type_pattern_contains_dependent_component(
+                      cxx_parser_expression_type(
+                          argument->expr->call_func->member_base),
+                      0u)))) {
+                parameter = parameter->next;
+                argument = argument->next;
+                continue;
+            }
             SourceLoc location;
             cxx_parser_expr_loc(&location, argument->expr,
                                 &tmpl->func_def->loc);
@@ -37804,8 +40950,21 @@ static bool deduce_function_template_arguments(CxxTemplate* tmpl,
             parameter->decl->type->is_reference &&
             parameter->decl->type->is_rvalue_reference &&
             cxx_parser_expression_is_lvalue(argument->expr) &&
-            !actual->is_reference) {
-            deduction_actual = type_reference(actual, false);
+            (!actual->is_reference || actual->is_rvalue_reference)) {
+            /* Forwarding-reference deduction from an lvalue uses the
+             * lvalue-reference form of the argument type.  A variable
+             * declared with an rvalue-reference type is still an
+             * lvalue when named (`stop_token&& token` passed to
+             * std::move(token)): its recorded expression type is the
+             * reference itself, so unwrap it before forming the
+             * lvalue reference, or deduction takes T as the value
+             * type and the lvalue cannot bind. */
+            Type* value_type = actual;
+            if (value_type->kind == TYPE_PTR &&
+                value_type->is_reference && value_type->base) {
+                value_type = value_type->base;
+            }
+            deduction_actual = type_reference(value_type, false);
         }
         int pattern_pack_index = cxx_parser_template_parameter_pack_index(
             tmpl, parameter->decl ? parameter->decl->type : NULL);
@@ -38105,6 +41264,17 @@ static bool eval_template_integer_expression(Expr* expression,
     int64_t right;
     if (!expression || !result) return false;
     if (expr_eval_integer_constant(expression, result)) return true;
+    if (expression->kind == EXPR_CAST && expression->cast_expr) {
+        /* A functional cast naming a type parameter, as in the
+         * partial-specialization pattern `make_seq_impl<T, T(0),
+         * Is...>`: the cast target is dependent so the plain constant
+         * evaluator cannot fold it, but for an integral result the
+         * cast preserves the operand's value, so evaluate through it.
+         * Without this the pattern never matches and the primary's
+         * recursion (N - 1) diverges below zero forever. */
+        return eval_template_integer_expression(
+            expression->cast_expr, tmpl, values, value_present, result);
+    }
     if (expression->kind == EXPR_NOEXCEPT && expression->unary_operand) {
         *result = cxx_template_expression_is_nothrow(
                       expression->unary_operand, 0u) ? 1 : 0;
@@ -38409,12 +41579,24 @@ static bool eval_template_integer_expression(Expr* expression,
             concept->pending_pack_count = pack_argument_count;
         }
         if (concept->constraint->kind == EXPR_CXX_REQUIRES) {
+            /* Substituting the arguments into a requires-expression can
+             * fail (a type requirement naming a member the argument
+             * does not have): the concept is simply not satisfied.
+             * Clone under suppression and let the recorded failure, not
+             * a printed diagnostic, decide. */
+            int suppressed_before = g_suppressed_error_count;
+            bool suppress_before = g_suppress_errors;
+            g_suppress_errors = true;
             Expr* instantiated = cxx_template_clone_expr_with_values(
                 concept, concept->constraint, concept_types,
                 concept->param_count, concept_values,
                 concept_value_present);
+            g_suppress_errors = suppress_before;
+            bool substitution_failed =
+                g_suppressed_error_count != suppressed_before;
+            g_suppressed_error_count = suppressed_before;
             if (concept->ns) active_namespace = concept->ns;
-            bool satisfied = instantiated &&
+            bool satisfied = instantiated && !substitution_failed &&
                 rcc_sema_cxx_requires_satisfied(instantiated);
             active_namespace = saved_active_namespace;
             if (pack_parameter_index >= 0) {
@@ -40069,9 +43251,38 @@ static bool cxx_template_constraint_satisfied(CxxTemplate* tmpl,
     constraint_context->pending_pack_value_expressions =
         tmpl->pending_pack_value_expressions;
     constraint_context->pending_pack_count = tmpl->pending_pack_count;
-    constraint = cxx_template_clone_expr_with_values(
-        constraint_context, tmpl->constraint, arguments, tmpl->param_count, values,
-        value_present);
+    {
+        /* Substituting the checked arguments into the constraint can
+         * fail (for example a type requirement naming a member the
+         * argument type does not have, such as typename T::value_type
+         * with T = int).  That is an unsatisfied constraint, not a
+         * hard error: clone under error suppression and treat any
+         * recorded failure as "not satisfied". */
+        int suppressed_before = g_suppressed_error_count;
+        bool suppress_before = g_suppress_errors;
+        g_suppress_errors = true;
+        constraint = cxx_template_clone_expr_with_values(
+            constraint_context, tmpl->constraint, arguments,
+            tmpl->param_count, values, value_present);
+        g_suppress_errors = suppress_before;
+        if (constraint && g_suppressed_error_count != suppressed_before) {
+            g_suppressed_error_count = suppressed_before;
+            constraint_context->pending_pack_args = saved_pending_pack_args;
+            constraint_context->pending_pack_expansions =
+                saved_pending_pack_expansions;
+            constraint_context->pending_pack_values =
+                saved_pending_pack_values;
+            constraint_context->pending_pack_value_present =
+                saved_pending_pack_value_present;
+            constraint_context->pending_pack_value_expressions =
+                saved_pending_pack_value_expressions;
+            constraint_context->pending_pack_count = saved_pending_pack_count;
+            if (report_errors) {
+                rcc_error(loc, "template constraints are not satisfied");
+            }
+            return false;
+        }
+    }
     constraint_context->pending_pack_args = saved_pending_pack_args;
     constraint_context->pending_pack_expansions =
         saved_pending_pack_expansions;
@@ -40868,6 +44079,57 @@ static Type* parse_alias_template_specialization(CxxTemplate* tmpl,
                        (size_t)owner_argument_count);
         }
     }
+    bool defer_member_alias = owner_type && owner_type->cxx_dependent &&
+        tmpl->enclosing_template && alias_pack_index < 0 &&
+        !invalid_alias_pack_argument;
+    if (defer_member_alias) {
+        for (int index = argument_count; index < tmpl->param_count;
+             ++index) {
+            if (!tmpl->params[index].has_default) {
+                defer_member_alias = false;
+                break;
+            }
+        }
+    }
+    if (defer_member_alias) {
+        /* A member alias template named through a dependent owner
+         * (e.g. `typename pointer_traits<Pointer>::template rebind<U>`
+         * inside another class template) cannot be resolved yet: which
+         * specialization of the owner — and therefore which alias
+         * template body — applies is only known once the owner is
+         * substituted.  Record a dependent alias-template type and let
+         * template substitution resolve it against the concrete owner,
+         * mirroring the `Param::template name<...>` dependent form. */
+        Type* deferred;
+        const char* owner_label = owner_type->cxx_template &&
+                owner_type->cxx_template->name
+            ? owner_type->cxx_template->name
+            : owner_type->tag ? owner_type->tag : "<dependent>";
+        expect(TOK_GT, ">");
+        deferred = type_struct(
+            cxx_join_qualified_name(owner_label, tmpl->name));
+        deferred->cxx_dependent = true;
+        deferred->cxx_dependent_alias_template = true;
+        deferred->cxx_dependent_alias_owner = owner_type;
+        deferred->cxx_dependent_member_name = tmpl->name;
+        deferred->cxx_template_param_index = -1;
+        deferred->cxx_template_param_context = active_template;
+        if (argument_count > 0) {
+            deferred->cxx_template_args = ast_arena_alloc(
+                sizeof(*deferred->cxx_template_args) *
+                (size_t)argument_count);
+            deferred->cxx_template_value_args = ast_arena_alloc(
+                sizeof(*deferred->cxx_template_value_args) *
+                (size_t)argument_count);
+            for (int index = 0; index < argument_count; ++index) {
+                deferred->cxx_template_args[index] = arguments[index];
+                deferred->cxx_template_value_args[index] =
+                    value_expressions[index];
+            }
+        }
+        deferred->cxx_template_arg_count = argument_count;
+        return deferred;
+    }
     while (argument_count < tmpl->param_count &&
            !tmpl->params[argument_count].is_pack &&
            tmpl->params[argument_count].has_default) {
@@ -41007,6 +44269,62 @@ static Type* parse_alias_template_specialization(CxxTemplate* tmpl,
             rcc_error(loc, "alias template '%s' could not be substituted",
                       tmpl->name ? tmpl->name : "<alias>");
             return type_int;
+        }
+        if (!result->cxx_dependent &&
+            !result->cxx_dependent_alias_template &&
+            !result->cxx_alias_sfinae_template) {
+            /* An alias whose target ignores its arguments (the void_t
+             * idiom) folds to a concrete type even when an argument is
+             * dependent, which would erase the substitution failure a
+             * SFINAE context must observe.  When every parameter is a
+             * type parameter and at least one argument is dependent,
+             * annotate a copy of the folded type with the alias and its
+             * argument types so partial-specialization selection can
+             * validate them by substitution.  The annotation is inert
+             * for all other consumers. */
+            bool all_type_parameters = tmpl->param_count > 0;
+            bool any_dependent_argument = false;
+            int fixed_count = alias_pack_index >= 0
+                ? alias_pack_index : argument_count;
+            for (int index = 0; index < tmpl->param_count; ++index) {
+                if (tmpl->params[index].kind != TPARAM_TYPE) {
+                    all_type_parameters = false;
+                    break;
+                }
+            }
+            if (all_type_parameters) {
+                for (int index = 0; index < fixed_count; ++index) {
+                    if (arguments[index] &&
+                        arguments[index]->cxx_dependent) {
+                        any_dependent_argument = true;
+                    }
+                }
+                for (int index = 0; index < alias_pack_count; ++index) {
+                    if (alias_pack_arguments[index] &&
+                        alias_pack_arguments[index]->cxx_dependent) {
+                        any_dependent_argument = true;
+                    }
+                }
+            }
+            if (all_type_parameters && any_dependent_argument) {
+                int sfinae_count = fixed_count + alias_pack_count;
+                Type** sfinae_args = ast_arena_alloc(
+                    sizeof(*sfinae_args) *
+                    (size_t)(sfinae_count > 0 ? sfinae_count : 1));
+                Type* annotated = ast_arena_alloc(sizeof(*annotated));
+                for (int index = 0; index < fixed_count; ++index) {
+                    sfinae_args[index] = arguments[index];
+                }
+                for (int index = 0; index < alias_pack_count; ++index) {
+                    sfinae_args[fixed_count + index] =
+                        alias_pack_arguments[index];
+                }
+                *annotated = *result;
+                annotated->cxx_alias_sfinae_template = tmpl;
+                annotated->cxx_alias_sfinae_args = sfinae_args;
+                annotated->cxx_alias_sfinae_arg_count = sfinae_count;
+                result = annotated;
+            }
         }
         return result;
     }
@@ -41375,9 +44693,21 @@ static bool cxx_nested_class_template_accessible(
     if (nested_template->access == ACCESS_PUBLIC || access_context == owner) {
         return true;
     }
-    return nested_template->access == ACCESS_PROTECTED &&
-           cxx_class_access_context_is_derived_from(
-               access_context, owner, access_context, 0u);
+    if (nested_template->access == ACCESS_PROTECTED &&
+        cxx_class_access_context_is_derived_from(
+            access_context, owner, access_context, 0u)) {
+        return true;
+    }
+    /* A friend function (or function template) whose body is being
+     * parsed carries the granting class on the friend access stack;
+     * its uses of that class's non-public nested types are accessible
+     * (`thread::thread_data<...>` inside the befriended
+     * detail::try_start_thread definition). */
+    for (CxxFriendAccess* grant = active_friend_access_context; grant;
+         grant = grant->next) {
+        if (grant->owner == owner) return true;
+    }
+    return false;
 }
 
 static CxxClassAliasTemplate* cxx_parser_find_inherited_alias_template(
@@ -44060,20 +47390,45 @@ static bool cxx_function_template_partial_order_deduces(
              argument_type->is_rvalue_reference);
         if (parameter_reference || argument_reference) {
             /* Partial ordering compares the referred-to types after reference
-             * adjustment. Keep mixed lvalue/rvalue or reference/value forms
-             * on the existing ranking path, but compare matching reference
-             * categories structurally so cv-qualified `T&` patterns are not
-             * incorrectly reported as indistinguishable. */
-            if (!parameter_reference || !argument_reference ||
-                parameter_type->is_reference !=
-                    argument_type->is_reference ||
-                parameter_type->is_rvalue_reference !=
-                    argument_type->is_rvalue_reference ||
-                !parameter_type->base || !argument_type->base) {
-                return false;
+             * adjustment.  Compare matching reference categories
+             * structurally so cv-qualified `T&` patterns are not
+             * incorrectly reported as indistinguishable.  A mixed
+             * reference/value pair is decided by stripping only the
+             * reference side and letting structural deduction run: a
+             * reference pattern `const P&` deduces P from a transformed
+             * pointer argument, while a pointer pattern `T*` cannot be
+             * deduced from a transformed class-type argument, which is
+             * exactly what makes the pointer overload of a pair such as
+             * the string_pointer_address overloads in <string> the more
+             * specialized one. */
+            if (parameter_reference && argument_reference) {
+                if (parameter_type->is_reference !=
+                        argument_type->is_reference ||
+                    parameter_type->is_rvalue_reference !=
+                        argument_type->is_rvalue_reference ||
+                    !parameter_type->base || !argument_type->base) {
+                    return false;
+                }
+                parameter_type = parameter_type->base;
+                argument_type = argument_type->base;
+            } else if (parameter_reference) {
+                if (!parameter_type->base) return false;
+                /* The reference binding absorbs the referred type's
+                 * top-level cv during this deduction (a `const P&`
+                 * parameter deduces P from a plain transformed pointer
+                 * type), so compare against an unqualified copy of the
+                 * referred type. */
+                {
+                    Type* referred = ast_arena_alloc(sizeof(*referred));
+                    *referred = *parameter_type->base;
+                    referred->is_const = false;
+                    referred->is_volatile = false;
+                    parameter_type = referred;
+                }
+            } else {
+                if (!argument_type->base) return false;
+                argument_type = argument_type->base;
             }
-            parameter_type = parameter_type->base;
-            argument_type = argument_type->base;
         }
         if (!cxx_function_template_partial_order_deduce_type(
                 parameter_match->tmpl, parameter_type,
@@ -45301,12 +48656,73 @@ static int cxx_parser_template_value_pack_index_expression(
         case EXPR_NEG:
         case EXPR_NOT:
         case EXPR_BITNOT:
+        case EXPR_NOEXCEPT:
         case EXPR_CAST:
             return cxx_parser_template_pack_index_merge(
                 result, cxx_parser_template_value_pack_index_expression(
                             tmpl, expression->kind == EXPR_CAST
                                 ? expression->cast_expr
                                 : expression->unary_operand));
+        case EXPR_CALL: {
+            /* A pack may drive an expansion from inside a call in the
+             * pattern, either in an ordinary argument or in the explicit
+             * template arguments of a dependent callee:
+             * `integral_constant<bool, noexcept(get<Indices>(...))>...`
+             * expands over the non-type pack Indices. */
+            CxxDependentFunctionTemplateCall* deferred =
+                expression->cxx_dependent_function_template_call;
+            result = cxx_parser_template_pack_index_merge(
+                result, cxx_parser_template_value_pack_index_expression(
+                            tmpl, expression->call_func));
+            for (ExprList* argument = expression->call_args; argument;
+                 argument = argument->next) {
+                result = cxx_parser_template_pack_index_merge(
+                    result,
+                    cxx_parser_template_value_pack_index_expression(
+                        tmpl, argument->expr));
+            }
+            if (deferred) {
+                for (int index = 0;
+                     index < deferred->unresolved_explicit_argument_count;
+                     ++index) {
+                    CxxParsedTemplateArgument* argument =
+                        &deferred->unresolved_explicit_arguments[index];
+                    result = cxx_parser_template_pack_index_merge(
+                        result, argument->is_type
+                            ? cxx_parser_template_parameter_pack_index(
+                                  tmpl, argument->type)
+                            : cxx_parser_template_value_pack_index_expression(
+                                  tmpl, argument->value_expression));
+                }
+                for (int candidate = 0;
+                     candidate < deferred->candidate_count; ++candidate) {
+                    CxxParsedTemplateArgument* arguments =
+                        deferred->candidate_explicit_arguments
+                            ? deferred->candidate_explicit_arguments[candidate]
+                            : NULL;
+                    int count = deferred->candidate_explicit_argument_counts
+                        ? deferred->candidate_explicit_argument_counts[candidate]
+                        : 0;
+                    if (!arguments) continue;
+                    for (int index = 0; index < count; ++index) {
+                        CxxParsedTemplateArgument* argument =
+                            &arguments[index];
+                        result = cxx_parser_template_pack_index_merge(
+                            result, argument->is_type
+                                ? cxx_parser_template_parameter_pack_index(
+                                      tmpl, argument->type)
+                                : cxx_parser_template_value_pack_index_expression(
+                                      tmpl, argument->value_expression));
+                    }
+                }
+            }
+            return result;
+        }
+        case EXPR_MEMBER:
+        case EXPR_PTR_MEMBER:
+            return cxx_parser_template_pack_index_merge(
+                result, cxx_parser_template_value_pack_index_expression(
+                            tmpl, expression->member_base));
         case EXPR_ADD:
         case EXPR_SUB:
         case EXPR_MUL:
@@ -45841,6 +49257,25 @@ static bool cxx_parser_expression_is_lvalue(Expr* expression) {
         case EXPR_MEMBER:
         case EXPR_PTR_MEMBER:
             return true;
+        case EXPR_CAST:
+            /* A cast to an lvalue-reference type is an lvalue:
+             * `static_cast<T&>(x)` binds to `T&` parameters. */
+            return expression->cast_type &&
+                   expression->cast_type->kind == TYPE_PTR &&
+                   expression->cast_type->is_reference &&
+                   !expression->cast_type->is_rvalue_reference;
+        case EXPR_CALL: {
+            /* A call whose result type is an lvalue reference is an
+             * lvalue: `declval<int*&>()` binds to forwarding
+             * references as an lvalue, which decides whether
+             * deduction forms `T&` or `T`. */
+            Type* result_type = expression->type
+                ? expression->type
+                : cxx_parser_expression_type(expression);
+            return result_type && result_type->kind == TYPE_PTR &&
+                   result_type->is_reference &&
+                   !result_type->is_rvalue_reference;
+        }
         default:
             return false;
     }
@@ -46406,11 +49841,12 @@ static bool cxx_function_template_instance_viable(
     if (rank_count) *rank_count = 0;
     while (argument && parameter) {
         TypeMethod* conversion_method = NULL;
+        Type* argument_type = cxx_parser_expression_type(argument->expr);
         int rank = cxx_parser_function_template_overload_conversion_rank(
             argument->expr, parameter->type, &conversion_method);
         if (rank < 0 && active_template &&
             cxx_type_pattern_contains_dependent_component(
-                cxx_parser_expression_type(argument->expr), 0u)) {
+                argument_type, 0u)) {
             /* Defer conversions that depend on an enclosing template
              * argument. A retained decltype expression checks the concrete
              * conversion during partial-specialization substitution. */
@@ -47004,6 +50440,14 @@ static bool cxx_function_template_nested_pack_pattern_has_outer_pack(
     (void)pattern_argument_count;
     return pattern_template && cxx_class_pack_index(pattern_template) >= 0;
 }
+
+/* While selecting a function template specialization that is used as a
+ * value (`&destroy<T, D>`, or passing the specialization where a function
+ * pointer is expected), call-argument viability does not apply: the
+ * specialization is fully determined by its explicit arguments, and
+ * there is no call whose arguments could be checked against the
+ * instance's parameters. */
+static bool cxx_function_template_value_selection = false;
 
 static bool prepare_cxx_function_template_match_impl(
     CxxTemplate* tmpl, ExprList* call_arguments,
@@ -47955,7 +51399,8 @@ static bool prepare_cxx_function_template_match_impl(
             return false;
         }
     }
-    bool instance_viable = cxx_function_template_instance_viable(
+    bool instance_viable = cxx_function_template_value_selection ||
+        cxx_function_template_instance_viable(
             match->instance, call_arguments, match->conversion_ranks,
             match->conversion_targets, match->conversion_sources,
             match->conversion_methods,
@@ -49199,7 +52644,11 @@ static bool cxx_function_template_call_is_dependent(
         if ((argument_type &&
              cxx_type_pattern_contains_dependent_component(
                  argument_type, 0u)) ||
-            cxx_expression_is_dependent(argument->expr, context)) {
+            cxx_expression_is_dependent(argument->expr, context) ||
+            /* An `auto` local deduced from a dependent initializer has
+             * no parser-known type, but a call on it is dependent. */
+            cxx_argument_ident_initializer_is_dependent(
+                argument->expr, (CxxTemplate*)context)) {
             return true;
         }
     }
@@ -49229,6 +52678,131 @@ static bool cxx_candidate_function_template_call_is_dependent(
     return false;
 }
 
+/* A member access on an object of the class currently being defined may
+ * name a member declared LATER in the class body.  In-class member
+ * function bodies are complete-class contexts, but this parser processes
+ * them in declaration order, so such a member is not registered yet and
+ * the access has no parser-known type.  A function template call using
+ * one is unresolvable only for now: once the class is complete the
+ * member exists, so the call can be deferred and resolved then, exactly
+ * like a dependent call inside a template. */
+static bool cxx_expression_uses_unresolved_member_of_active_class(
+    Expr* expression, unsigned depth) {
+    if (!expression || depth > 32u) return false;
+    switch (expression->kind) {
+        case EXPR_MEMBER:
+        case EXPR_PTR_MEMBER: {
+            Type* base_type = cxx_parser_expression_type(
+                expression->member_base);
+            base_type = type_remove_reference(base_type);
+            if (expression->kind == EXPR_PTR_MEMBER && base_type &&
+                base_type->kind == TYPE_PTR) {
+                base_type = base_type->base;
+            }
+            if (base_type && base_type->cxx_class &&
+                !cxx_parser_expression_type(expression)) {
+                for (CxxClass* cls = active_class; cls;
+                     cls = cls->enclosing_class) {
+                    if (cls == base_type->cxx_class) return true;
+                }
+            }
+            return cxx_expression_uses_unresolved_member_of_active_class(
+                expression->member_base, depth + 1u);
+        }
+        case EXPR_POS:
+        case EXPR_NEG:
+        case EXPR_NOT:
+        case EXPR_BITNOT:
+        case EXPR_ADDR:
+        case EXPR_DEREF:
+        case EXPR_PREINC:
+        case EXPR_PREDEC:
+        case EXPR_POSTINC:
+        case EXPR_POSTDEC:
+            return cxx_expression_uses_unresolved_member_of_active_class(
+                expression->unary_operand, depth + 1u);
+        case EXPR_CAST:
+            return cxx_expression_uses_unresolved_member_of_active_class(
+                expression->cast_expr, depth + 1u);
+        case EXPR_INDEX:
+            return cxx_expression_uses_unresolved_member_of_active_class(
+                       expression->index_base, depth + 1u) ||
+                   cxx_expression_uses_unresolved_member_of_active_class(
+                       expression->index_expr, depth + 1u);
+        case EXPR_COND:
+            return cxx_expression_uses_unresolved_member_of_active_class(
+                       expression->cond_test, depth + 1u) ||
+                   cxx_expression_uses_unresolved_member_of_active_class(
+                       expression->cond_then, depth + 1u) ||
+                   cxx_expression_uses_unresolved_member_of_active_class(
+                       expression->cond_else, depth + 1u);
+        case EXPR_CALL:
+            if (cxx_expression_uses_unresolved_member_of_active_class(
+                    expression->call_func, depth + 1u)) {
+                return true;
+            }
+            for (ExprList* argument = expression->call_args; argument;
+                 argument = argument->next) {
+                if (cxx_expression_uses_unresolved_member_of_active_class(
+                        argument->expr, depth + 1u)) {
+                    return true;
+                }
+            }
+            return false;
+        case EXPR_ADD:
+        case EXPR_SUB:
+        case EXPR_MUL:
+        case EXPR_DIV:
+        case EXPR_MOD:
+        case EXPR_BITAND:
+        case EXPR_BITOR:
+        case EXPR_BITXOR:
+        case EXPR_LSHIFT:
+        case EXPR_RSHIFT:
+        case EXPR_EQ:
+        case EXPR_NE:
+        case EXPR_LT:
+        case EXPR_GT:
+        case EXPR_LE:
+        case EXPR_GE:
+        case EXPR_SPACESHIP:
+        case EXPR_AND:
+        case EXPR_OR:
+        case EXPR_ASSIGN:
+        case EXPR_ADD_ASSIGN:
+        case EXPR_SUB_ASSIGN:
+        case EXPR_MUL_ASSIGN:
+        case EXPR_DIV_ASSIGN:
+        case EXPR_MOD_ASSIGN:
+        case EXPR_AND_ASSIGN:
+        case EXPR_OR_ASSIGN:
+        case EXPR_XOR_ASSIGN:
+        case EXPR_LSHIFT_ASSIGN:
+        case EXPR_RSHIFT_ASSIGN:
+        case EXPR_COMMA:
+        case EXPR_CXX_MEMBER_PTR_DOT:
+        case EXPR_CXX_MEMBER_PTR_ARROW:
+            return cxx_expression_uses_unresolved_member_of_active_class(
+                       expression->binary_lhs, depth + 1u) ||
+                   cxx_expression_uses_unresolved_member_of_active_class(
+                       expression->binary_rhs, depth + 1u);
+        default:
+            return false;
+    }
+}
+
+static bool cxx_call_arguments_use_unresolved_active_class_member(
+    ExprList* call_arguments) {
+    for (ExprList* argument = call_arguments; argument;
+         argument = argument->next) {
+        if (cxx_expression_uses_unresolved_member_of_active_class(
+                argument->expr, 0u)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static Expr* cxx_defer_function_template_call(
     const char* name, SourceLoc loc, CxxTemplate** candidates,
     int candidate_count, ExprList* call_arguments,
@@ -49240,7 +52814,7 @@ static Expr* cxx_defer_function_template_call(
     Expr* function;
     Expr* call;
     Type* dependent_type;
-    if (!name || !active_template || candidate_count <= 0) {
+    if (!name || candidate_count <= 0) {
         return NULL;
     }
     deferred = ast_arena_alloc(sizeof(*deferred));
@@ -49250,6 +52824,9 @@ static Expr* cxx_defer_function_template_call(
            sizeof(deferred->candidates[0]) * (size_t)candidate_count);
     deferred->candidate_count = candidate_count;
     deferred->explicit_arguments_specified = explicit_arguments_specified;
+    deferred->unresolved_name = NULL;
+    deferred->unresolved_explicit_arguments = NULL;
+    deferred->unresolved_explicit_argument_count = 0;
     if (explicit_arguments_specified) {
         deferred->candidate_explicit_arguments = ast_arena_alloc(
             sizeof(deferred->candidate_explicit_arguments[0]) *
@@ -49302,6 +52879,125 @@ static Expr* cxx_defer_function_template_call(
     return call;
 }
 
+/* Parse a call to a function template that has not been declared yet —
+ * `allocate_shared_for_overwrite<T>(allocator<element_type>(), count)`
+ * inside a function template, where the callee is only declared later
+ * in the translation unit.  Compilers that defer dependent name lookup
+ * accept this; retain the call as a dependent call whose candidates are
+ * collected by name when the call is resolved.  With no candidate
+ * signature available to classify them, the explicit arguments are
+ * parsed generically: a type when the argument parses as one, otherwise
+ * a value expression.  Returns NULL, with the tokens restored, when the
+ * input does not form such a call. */
+static Expr* cxx_parse_unresolved_function_template_call(
+    const char* name, SourceLoc loc) {
+    Token* saved_cur = parser.cur;
+    Token* saved_prev = parser.prev;
+    CxxParsedTemplateArgument* arguments = NULL;
+    int argument_count = 0;
+    int argument_capacity = 0;
+    ExprList* call_arguments = NULL;
+    CxxDependentFunctionTemplateCall* deferred;
+    Expr* function;
+    Expr* call;
+    Type* dependent_type;
+
+    if (!active_template || !check(TOK_LT)) return NULL;
+    advance(); /* '<' */
+    if (!check(TOK_GT)) {
+        for (;;) {
+            CxxParsedTemplateArgument argument = { 0 };
+            Token* argument_cur = parser.cur;
+            Token* argument_prev = parser.prev;
+            bool suppress_before = g_suppress_errors;
+            int suppressed_before = g_suppressed_error_count;
+            Type* type_argument;
+            g_suppress_errors = true;
+            type_argument = parse_cxx_template_type_argument();
+            g_suppress_errors = suppress_before;
+            if (type_argument &&
+                g_suppressed_error_count == suppressed_before &&
+                (check(TOK_COMMA) || check(TOK_GT))) {
+                argument.is_type = true;
+                argument.type = type_argument;
+            } else {
+                Expr* value_expression;
+                parser.cur = argument_cur;
+                parser.prev = argument_prev;
+                value_expression = parse_assignment_expression();
+                if (!value_expression) {
+                    parser.cur = saved_cur;
+                    parser.prev = saved_prev;
+                    return NULL;
+                }
+                argument.is_type = false;
+                argument.value_expression = value_expression;
+                argument.value_valid = false;
+            }
+            if (argument_count == argument_capacity) {
+                int new_capacity = argument_capacity
+                    ? argument_capacity * 2 : 4;
+                arguments = ast_arena_grow(
+                    arguments,
+                    sizeof(*arguments) * (size_t)argument_capacity,
+                    sizeof(*arguments) * (size_t)new_capacity);
+                argument_capacity = new_capacity;
+            }
+            arguments[argument_count++] = argument;
+            if (!match(TOK_COMMA)) break;
+        }
+    }
+    if (!match(TOK_GT) || !match(TOK_LPAREN)) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    if (!check(TOK_RPAREN)) {
+        do {
+            Expr* argument = parse_assignment_expression();
+            if (!argument) {
+                parser.cur = saved_cur;
+                parser.prev = saved_prev;
+                return NULL;
+            }
+            if (match(TOK_ELLIPSIS)) {
+                argument->cxx_pack_expansion = true;
+                if (argument->kind == EXPR_IDENT && argument->ident_name) {
+                    argument->cxx_pack_expansion_name = argument->ident_name;
+                } else {
+                    argument->cxx_pack_expansion_pattern = argument;
+                }
+            }
+            exprlist_append(&call_arguments, argument);
+        } while (match(TOK_COMMA));
+    }
+    if (!match(TOK_RPAREN)) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    deferred = ast_arena_alloc(sizeof(*deferred));
+    deferred->candidates = NULL;
+    deferred->candidate_count = 0;
+    deferred->candidate_explicit_arguments = NULL;
+    deferred->candidate_explicit_argument_counts = NULL;
+    deferred->candidate_explicit_arguments_valid = NULL;
+    deferred->explicit_arguments_specified = true;
+    deferred->unresolved_name = ast_arena_strdup(name);
+    deferred->unresolved_explicit_arguments = arguments;
+    deferred->unresolved_explicit_argument_count = argument_count;
+    function = expr_ident(name, loc);
+    call = expr_call(function, call_arguments, loc);
+    dependent_type = ast_arena_alloc(sizeof(*dependent_type));
+    *dependent_type = *type_int;
+    dependent_type->cxx_dependent = true;
+    dependent_type->cxx_template_param_context = active_template;
+    call->type = dependent_type;
+    call->cxx_template_context = active_template;
+    call->cxx_dependent_function_template_call = deferred;
+    return call;
+}
+
 static bool cxx_resolve_dependent_function_template_call(Expr* expression) {
     CxxDependentFunctionTemplateCall* deferred;
     CxxFunctionTemplateMatch* matches;
@@ -49318,23 +53014,56 @@ static bool cxx_resolve_dependent_function_template_call(Expr* expression) {
             expression->cxx_template_context)) {
         return false;
     }
+    /* A call whose callee was not yet declared when it was parsed has no
+     * snapshotted candidates: collect them by name now, and share the
+     * generically parsed explicit arguments among all of them. */
+    CxxTemplate** candidates = deferred->candidates;
+    int candidate_count = deferred->candidate_count;
+    CxxParsedTemplateArgument** explicit_arguments =
+        deferred->candidate_explicit_arguments;
+    int* explicit_argument_counts =
+        deferred->candidate_explicit_argument_counts;
+    bool* explicit_arguments_valid =
+        deferred->candidate_explicit_arguments_valid;
+    if (candidate_count <= 0 && deferred->unresolved_name) {
+        int candidate_capacity = 0;
+        if (!cxx_collect_function_template_candidates(
+                deferred->unresolved_name, &candidates, &candidate_count,
+                &candidate_capacity, expression->loc) ||
+            candidate_count <= 0) {
+            return false;
+        }
+        explicit_arguments = ast_arena_alloc(
+            sizeof(*explicit_arguments) * (size_t)candidate_count);
+        explicit_argument_counts = ast_arena_alloc(
+            sizeof(*explicit_argument_counts) * (size_t)candidate_count);
+        explicit_arguments_valid = ast_arena_alloc(
+            sizeof(*explicit_arguments_valid) * (size_t)candidate_count);
+        for (int index = 0; index < candidate_count; ++index) {
+            explicit_arguments[index] =
+                deferred->unresolved_explicit_arguments;
+            explicit_argument_counts[index] =
+                deferred->unresolved_explicit_argument_count;
+            explicit_arguments_valid[index] = true;
+        }
+    }
     if (deferred->explicit_arguments_specified) {
-        for (int index = 0; index < deferred->candidate_count; ++index) {
-            if (deferred->candidate_explicit_arguments_valid[index] &&
+        for (int index = 0; index < candidate_count; ++index) {
+            if (explicit_arguments_valid[index] &&
                 cxx_function_template_call_is_dependent(
                     expression->call_args,
-                    deferred->candidate_explicit_arguments[index],
-                    deferred->candidate_explicit_argument_counts[index],
+                    explicit_arguments[index],
+                    explicit_argument_counts[index],
                     true, expression->cxx_template_context)) {
                 return false;
             }
         }
     }
     matches = cxx_allocate_function_template_matches(
-        deferred->candidate_count, expression->loc);
+        candidate_count, expression->loc);
     if (!matches) return false;
-    for (int index = 0; index < deferred->candidate_count; ++index) {
-        CxxTemplate* candidate = deferred->candidates[index];
+    for (int index = 0; index < candidate_count; ++index) {
+        CxxTemplate* candidate = candidates[index];
         CxxFunctionTemplateMatch match = { 0 };
         bool constraint_invalid = false;
         bool constraint_unsupported = false;
@@ -49342,7 +53071,7 @@ static bool cxx_resolve_dependent_function_template_call(Expr* expression) {
             !candidate->func_def ||
             (deferred->explicit_arguments_specified &&
              (candidate->is_hidden_friend ||
-              !deferred->candidate_explicit_arguments_valid[index]))) {
+              !explicit_arguments_valid[index]))) {
             continue;
         }
         active_namespace = candidate->ns
@@ -49350,10 +53079,10 @@ static bool cxx_resolve_dependent_function_template_call(Expr* expression) {
         if (prepare_cxx_function_template_match(
                 candidate, expression->call_args,
                 deferred->explicit_arguments_specified
-                    ? deferred->candidate_explicit_arguments[index]
+                    ? explicit_arguments[index]
                     : NULL,
                 deferred->explicit_arguments_specified
-                    ? deferred->candidate_explicit_argument_counts[index]
+                    ? explicit_argument_counts[index]
                     : 0,
                 &match,
                 &constraint_invalid, &constraint_unsupported)) {
@@ -50341,9 +54070,50 @@ Type* rcc_parse_cxx_direct_list_type(void) {
     name = parse_qualified_name();
     tmpl = check(TOK_LT) ? find_class_template(name) : NULL;
     if (!tmpl) {
-        parser.cur = saved_cur;
-        parser.prev = saved_prev;
-        return NULL;
+        /* An alias template specialization can also be list-initialized:
+         * `make_index_sequence<N>{}` in a delegating constructor call. */
+        CxxTemplate* alias_tmpl = check(TOK_LT)
+            ? find_alias_template(name) : NULL;
+        if (!alias_tmpl) {
+            /* A plain class name can be list-initialized too, including
+             * a nested class of the current or an enclosing class — a
+             * constructor tag type such as `iterator_state_tag{}` in a
+             * member initializer.  Those names are not in the ordinary
+             * type table, so resolve them through the class scopes. */
+            CxxClass* cls = NULL;
+            if (!strstr(name, "::")) {
+                cls = find_class(name);
+                if (!cls && active_class) {
+                    for (CxxClass* scope = active_class; scope && !cls;
+                         scope = scope->enclosing_class) {
+                        CxxNestedClassTemplate* nested =
+                            cxx_class_find_nested_template(scope, name);
+                        if (nested && nested->declaration &&
+                            nested->declaration->templated_class) {
+                            cls = nested->declaration->templated_class;
+                        } else if (scope->name &&
+                                   strcmp(name, scope->name) == 0) {
+                            cls = scope;
+                        }
+                    }
+                }
+            }
+            if (!cls || !cls->has_definition || !cls->type ||
+                !check(TOK_LBRACE)) {
+                parser.cur = saved_cur;
+                parser.prev = saved_prev;
+                return NULL;
+            }
+            return cls->type;
+        }
+        type = parse_alias_template_specialization(alias_tmpl, loc, NULL);
+        if (!type || !type->cxx_class || !type_is_complete(type) ||
+            !check(TOK_LBRACE)) {
+            parser.cur = saved_cur;
+            parser.prev = saved_prev;
+            return NULL;
+        }
+        return type;
     }
     type = parse_class_template_specialization(tmpl, loc);
     if (!type || !type->cxx_class || !type_is_complete(type) ||
@@ -50368,6 +54138,18 @@ Expr* rcc_parse_cxx_functional_cast(void) {
     bool keyword_type = false;
     bool brace_form = false;
     bool aggregate_cast = false;
+    bool typename_type = false;
+
+    if (check(TOK_TYPENAME)) {
+        /* A functional cast may spell a dependent type with `typename`:
+         * `typename iterator_traits<I>::iterator_category()`.  The type
+         * parser has a dedicated typename branch; let it consume the
+         * keyword and resolve the qualified template-id member type.
+         * No abstract declarator follows: a `(` after the type opens
+         * the cast's argument list, not a function declarator. */
+        typename_type = true;
+        type = parse_cxx_type_spec();
+    }
 
     switch (peek()->type) {
         case TOK_VOID:
@@ -50394,7 +54176,9 @@ Expr* rcc_parse_cxx_functional_cast(void) {
             break;
     }
 
-    if (keyword_type) {
+    if (typename_type) {
+        /* Type already resolved above. */
+    } else if (keyword_type) {
         type = parse_cxx_type_spec();
     } else {
         if (!check(TOK_IDENT) && !check(TOK_SCOPE)) return NULL;
@@ -50402,6 +54186,17 @@ Expr* rcc_parse_cxx_functional_cast(void) {
         tmpl = check(TOK_LT) ? find_class_template(name) : NULL;
         if (tmpl) {
             type = parse_class_template_specialization(tmpl, loc);
+        } else if (check(TOK_LT)) {
+            /* An alias template specialization used as a functional cast:
+             * `make_index_sequence<N>{}` / `alias<Args>(...)`. */
+            CxxTemplate* alias_tmpl = find_alias_template(name);
+            type = alias_tmpl
+                ? parse_alias_template_specialization(alias_tmpl, loc, NULL)
+                : NULL;
+            if (!type) {
+                cls = find_class(name);
+                type = cls ? cls->type : NULL;
+            }
         } else {
             cls = find_class(name);
             type = cls ? cls->type : NULL;
@@ -50409,12 +54204,79 @@ Expr* rcc_parse_cxx_functional_cast(void) {
         if (!type) {
             /* Classes registered through the common aggregate path are also
              * visible in the parser type table.  The cxx_class guard keeps a
-             * C aggregate or typedef from becoming a constructor expression. */
+             * C aggregate or typedef from becoming a constructor expression.
+             * A dependent class-template specialization is exempt: it is a
+             * class type by construction but has no instantiated cxx_class
+             * yet (`should_parallelize{}` where the alias names
+             * integral_constant<trait<Policy>::value>). */
             type = rcc_parser_lookup_type(name);
             if (!type || ((type->kind == TYPE_STRUCT ||
-                           type->kind == TYPE_UNION) && !type->cxx_class)) {
+                           type->kind == TYPE_UNION) && !type->cxx_class &&
+                          !(type->cxx_dependent &&
+                            !is_active_template_type(name)))) {
                 type = NULL;
             }
+        }
+        if (!type && active_class && name && !strstr(name, "::")) {
+            /* The injected class name inside the class's own definition
+             * (`holder(other)` in a member of holder) is not yet in the
+             * class registry while the definition is being parsed. */
+            for (CxxClass* scope = active_class; scope;
+                 scope = scope->enclosing_class) {
+                if (scope->name && strcmp(scope->name, name) == 0) {
+                    cls = scope;
+                    type = scope->type;
+                    break;
+                }
+            }
+        }
+        if (!type && is_active_template_type(name)) {
+            /* A functional cast on a type template parameter —
+             * `T(-1) < T(0)` in is_signed's base argument is the common
+             * shape — names no registered class, but the parameter is a
+             * type: build its dependent placeholder so the cast parses
+             * as EXPR_CAST and substitution can evaluate it later. */
+            type = type_struct(name);
+            type->cxx_dependent = true;
+            type->cxx_template_param_index =
+                active_template_type_index(name);
+            type->cxx_template_param_context = active_template;
+        }
+    }
+    if (name && !tmpl && !strstr(name, "::")) {
+        /* A function or variable declaration hides a same-named class
+         * in expression context — the POSIX `sigaction` function
+         * versus `struct sigaction` is the canonical case.  Then
+         * `name(args)` is an ordinary call, not a functional cast, so
+         * decline and let the call parser run.  Namespace-scope
+         * declarations live in the enclosing namespaces' decl lists
+         * (with qualified names outside the global namespace). */
+        bool hidden_by_value = false;
+        for (CxxNamespace* ns_scope = active_namespace
+                 ? active_namespace : g_global_namespace;
+             ns_scope && !hidden_by_value;
+             ns_scope = ns_scope->parent) {
+            for (DeclList* entry = ns_scope->decls; entry;
+                 entry = entry->next) {
+                Decl* candidate = entry->decl;
+                if (!candidate || !candidate->name ||
+                    (candidate->kind != DECL_FUNC &&
+                     candidate->kind != DECL_VAR)) {
+                    continue;
+                }
+                const char* final_component = strrchr(candidate->name, ':');
+                final_component = final_component
+                    ? final_component + 1 : candidate->name;
+                if (strcmp(final_component, name) == 0) {
+                    hidden_by_value = true;
+                    break;
+                }
+            }
+        }
+        if (hidden_by_value) {
+            parser.cur = saved_cur;
+            parser.prev = saved_prev;
+            return NULL;
         }
     }
     aggregate_cast = type && type->cxx_class &&
@@ -50437,14 +54299,30 @@ Expr* rcc_parse_cxx_functional_cast(void) {
     if ((!brace_form && !check(TOK_RPAREN)) ||
         (brace_form && !check(TOK_RBRACE))) {
         do {
-            exprlist_append(&arguments, parse_assignment_expression());
+            Expr* argument = parse_assignment_expression();
+            if (match(TOK_ELLIPSIS)) {
+                /* A pack expansion as a constructor argument, as in
+                 * `tuple<...>(forward<Types>(args)...)`: mark the
+                 * argument the same way the call-argument parser does. */
+                if (argument) {
+                    argument->cxx_pack_expansion = true;
+                    if (argument->kind == EXPR_IDENT &&
+                        argument->ident_name) {
+                        argument->cxx_pack_expansion_name =
+                            argument->ident_name;
+                    } else {
+                        argument->cxx_pack_expansion_pattern = argument;
+                    }
+                }
+            }
+            exprlist_append(&arguments, argument);
         } while (match(TOK_COMMA));
     }
     expect(brace_form ? TOK_RBRACE : TOK_RPAREN,
            brace_form ? "}" : ")");
 
     if (!type->cxx_class &&
-        !(type->cxx_dependent && type->cxx_template &&
+        !(type->cxx_dependent && !(name && is_active_template_type(name)) &&
           (type->kind == TYPE_STRUCT || type->kind == TYPE_UNION))) {
         if (brace_form && type->kind == TYPE_ENUM) {
             initializer = expr_initializer_list(arguments, loc);
@@ -50865,6 +54743,7 @@ Expr* rcc_parse_cxx_template_call(void) {
     int candidate_capacity = 0;
     bool qualified_call;
     bool adl_arguments_parsed = false;
+    bool value_only = false;
     Type* argument;
     TypeField* size_field;
     TypeField* version_field;
@@ -50876,6 +54755,23 @@ Expr* rcc_parse_cxx_template_call(void) {
     if (!check(TOK_IDENT) && !check(TOK_SCOPE)) return NULL;
     name = parse_qualified_name();
     qualified_call = strstr(name, "::") != NULL;
+    if (!qualified_call && check(TOK_LT)) {
+        /* A local variable or parameter hides a function template of
+         * the same name: `end < position` with a local `end` is a
+         * comparison, not a template-id. */
+        CxxParserValueBinding* binding =
+            cxx_parser_find_value_binding(name);
+        /* A variable template's own definition also leaves a value
+         * binding for its name; uses of the variable template must
+         * still reach the template machinery below. */
+        if (binding && !find_variable_template(name) &&
+            !(binding->declaration &&
+              binding->declaration->kind == DECL_FUNC)) {
+            parser.cur = saved_cur;
+            parser.prev = saved_prev;
+            return NULL;
+        }
+    }
     candidate_count = 0;
     if (!qualified_variable_template_candidate ||
         !qualified_variable_template_candidate->name ||
@@ -51273,7 +55169,64 @@ Expr* rcc_parse_cxx_template_call(void) {
                 adl_arguments_parsed = true;
             }
         }
+        if (candidate_count <= 0 && !qualified_call) {
+            /* An unqualified call inside a class may name a member function
+             * template of the current or an enclosing class, such as
+             * libcxx <concepts>' `test<F, Args...>(0)` in is_predicate_impl.
+             * Namespace candidate lookup cannot see those templates, so
+             * collect them from the active class scope before giving up. */
+            for (CxxClass* scope = active_class; scope;
+                 scope = scope->enclosing_class) {
+                for (struct CxxMember* member = scope->members; member;
+                     member = member->next) {
+                    CxxMethod* method = member->method;
+                    CxxTemplate* candidate;
+                    const char* method_name;
+                    const char* separator;
+                    bool present = false;
+                    if (!method || !method->member_template ||
+                        !method->decl || !method->decl->name) continue;
+                    /* A constructor template is never called by name:
+                     * `reverse_iterator(...)` inside the class is a
+                     * functional cast, claimed by the cast hook after
+                     * this one declines. */
+                    if (method->is_constructor || method->is_destructor) {
+                        continue;
+                    }
+                    candidate = method->member_template;
+                    method_name = method->source_name
+                        ? method->source_name : method->decl->name;
+                    separator = strrchr(method_name, ':');
+                    if (separator) method_name = separator + 1;
+                    if (strcmp(method_name, name) != 0) continue;
+                    for (int index = 0; index < candidate_count; ++index) {
+                        if (candidate_templates[index] == candidate) {
+                            present = true;
+                            break;
+                        }
+                    }
+                    if (present) continue;
+                    if (!cxx_grow_function_template_candidates(
+                            &candidate_templates, &candidate_capacity,
+                            candidate_count + 1, loc)) {
+                        return expr_int(0, loc);
+                    }
+                    candidate_templates[candidate_count++] = candidate;
+                }
+            }
+        }
         if (candidate_count <= 0) {
+            /* Inside a template, a call naming a function template that
+             * has not been declared yet — the callee is declared later
+             * in the translation unit — is retained as a dependent call
+             * whose candidates are collected by name at resolution. */
+            Expr* unresolved = NULL;
+            if (!find_class_template(name) && !find_alias_template(name) &&
+                !find_class(name) && !rcc_parser_lookup_type(name)) {
+                unresolved = cxx_parse_unresolved_function_template_call(
+                    name, loc);
+            }
+            if (unresolved) return unresolved;
             parser.cur = saved_cur;
             parser.prev = saved_prev;
             return NULL;
@@ -51335,18 +55288,48 @@ Expr* rcc_parse_cxx_template_call(void) {
                     candidate, &explicit_arguments[index],
                     &parsed_argument_count, loc);
                 g_suppress_errors = suppress_before;
-                if (parsed) {
-                    if (!fallback_end) {
-                        fallback_end = parser.cur;
-                        fallback_end_prev = parser.prev;
+                {
+                    bool parse_clean =
+                        g_suppressed_error_count == suppressed_before;
+                    if (parsed && !parse_clean && candidate->ns &&
+                        candidate->ns != namespace_before_arguments) {
+                        /* The argument list is written in the caller's
+                         * scope: a local alias of the enclosing
+                         * function (`first_type` in
+                         * uses_allocator_construction_args<first_type>)
+                         * is registered under the caller's namespace
+                         * and is invisible from the candidate's.
+                         * Retry the parse with the caller's namespace
+                         * active before marking the candidate's
+                         * arguments invalid. */
+                        int suppressed_before_retry =
+                            g_suppressed_error_count;
+                        parser.cur = argument_list_start;
+                        parser.prev = argument_list_start_prev;
+                        active_namespace = namespace_before_arguments;
+                        g_suppress_errors = true;
+                        parsed =
+                            cxx_parse_explicit_function_template_argument_list(
+                                candidate, &explicit_arguments[index],
+                                &parsed_argument_count, loc);
+                        g_suppress_errors = suppress_before;
+                        parse_clean = parsed &&
+                            g_suppressed_error_count ==
+                                suppressed_before_retry;
                     }
-                    if (g_suppressed_error_count == suppressed_before) {
-                        explicit_argument_counts[index] =
-                            parsed_argument_count;
-                        explicit_arguments_valid[index] = true;
-                        if (!argument_list_end) {
-                            argument_list_end = parser.cur;
-                            argument_list_end_prev = parser.prev;
+                    if (parsed) {
+                        if (!fallback_end) {
+                            fallback_end = parser.cur;
+                            fallback_end_prev = parser.prev;
+                        }
+                        if (parse_clean) {
+                            explicit_argument_counts[index] =
+                                parsed_argument_count;
+                            explicit_arguments_valid[index] = true;
+                            if (!argument_list_end) {
+                                argument_list_end = parser.cur;
+                                argument_list_end_prev = parser.prev;
+                            }
                         }
                     }
                 }
@@ -51381,10 +55364,20 @@ Expr* rcc_parse_cxx_template_call(void) {
             return NULL;
         }
         if (!adl_arguments_parsed && !match(TOK_LPAREN)) {
-            rcc_error(loc, "function template specialization must be called");
-            return expr_int(0, loc);
+            /* An explicitly specialized function template name that is
+             * not called is a value designating that specialization, as
+             * in `&destroy<T, D>` or passing the specialization as a
+             * function pointer.  Select the specialization from the
+             * explicit arguments alone and return the function
+             * designator instead of a call. */
+            if (!explicit_template_arguments) {
+                rcc_error(loc,
+                          "function template specialization must be called");
+                return expr_int(0, loc);
+            }
+            value_only = true;
         }
-        if (!adl_arguments_parsed) {
+        if (!adl_arguments_parsed && !value_only) {
             if (!check(TOK_RPAREN)) {
                 do {
                     Expr* argument = check(TOK_LBRACE)
@@ -51466,11 +55459,15 @@ Expr* rcc_parse_cxx_template_call(void) {
             active_namespace = namespace_after_call_arguments;
         }
 
-        if (active_template &&
-            cxx_candidate_function_template_call_is_dependent(
-                call_arguments, explicit_arguments, explicit_argument_counts,
-                explicit_arguments_valid, candidate_count,
-                explicit_template_arguments, active_template)) {
+        if (!value_only &&
+            (cxx_call_arguments_use_unresolved_active_class_member(
+                 call_arguments) ||
+             (active_template &&
+              cxx_candidate_function_template_call_is_dependent(
+                  call_arguments, explicit_arguments,
+                  explicit_argument_counts, explicit_arguments_valid,
+                  candidate_count, explicit_template_arguments,
+                  active_template)))) {
             Expr* deferred = cxx_defer_function_template_call(
                 name, loc, candidate_templates, candidate_count,
                 call_arguments, explicit_arguments, explicit_argument_counts,
@@ -51492,6 +55489,8 @@ Expr* rcc_parse_cxx_template_call(void) {
         Type* substitution_failure_type = NULL;
         CxxTemplate* substitution_failure_template = NULL;
         if (!matches) return expr_int(0, loc);
+        bool saved_value_selection = cxx_function_template_value_selection;
+        cxx_function_template_value_selection = value_only;
         for (int index = 0; index < candidate_count; ++index) {
             CxxFunctionTemplateMatch candidate_match = { 0 };
             if (explicit_template_arguments &&
@@ -51527,11 +55526,27 @@ Expr* rcc_parse_cxx_template_call(void) {
                     candidate_templates[index];
             }
         }
+        cxx_function_template_value_selection = saved_value_selection;
         if (constraint_unsupported) {
             rcc_error(loc, "template constraint could not be evaluated");
             return expr_int(0, loc);
         }
         if (match_count == 0) {
+            if (!qualified_call && !explicit_template_arguments) {
+                /* An unqualified call inside a class may name a member
+                 * that hides the namespace function templates (e.g.
+                 * basic_string::end() versus std::end for arrays).  No
+                 * template candidate matched, so decline and let the
+                 * ordinary member-call path handle it. */
+                for (CxxClass* cls = active_class; cls;
+                     cls = cls->enclosing_class) {
+                    if (cxx_class_has_value_member(cls, name, 0u)) {
+                        parser.cur = saved_cur;
+                        parser.prev = saved_prev;
+                        return NULL;
+                    }
+                }
+            }
             if (constraint_invalid) {
                 rcc_error(loc, "template constraints are not satisfied");
             } else if (substitution_failure_type) {
@@ -51640,6 +55655,7 @@ Expr* rcc_parse_cxx_template_call(void) {
         function = expr_ident(name, loc);
         function->ident_decl = instance;
         function->type = instance->type;
+        if (value_only) return function;
         {
             Expr* call = expr_call(function, call_arguments, loc);
             if (!explicit_template_arguments) {
@@ -51704,6 +55720,19 @@ static Type* cxx_decltype_member_type(Type* object_type,
     if (object_type->kind == TYPE_PTR) object_type = object_type->base;
     if (!object_type || (object_type->kind != TYPE_STRUCT &&
                          object_type->kind != TYPE_UNION)) {
+        if (object_type && object_type->cxx_dependent && active_template) {
+            /* The object is a dependent expression whose type is not
+             * yet known (e.g. the result of a deferred call such as
+             * `select<Index>(storage)` in decltype((... .value))):
+             * whether it is an aggregate with this member is decided
+             * at instantiation, so defer with a placeholder. */
+            Type* deferred = type_struct(
+                cxx_join_qualified_name(object_type->tag, member_name));
+            deferred->cxx_dependent = true;
+            deferred->cxx_template_param_index = -1;
+            deferred->cxx_template_param_context = active_template;
+            return deferred;
+        }
         rcc_error(loc, "decltype member expression requires an aggregate object");
         return NULL;
     }
@@ -51716,6 +55745,44 @@ static Type* cxx_decltype_member_type(Type* object_type,
             }
             return field->type;
         }
+    }
+    /* Class members live on the CxxClass (and, for specializations and
+     * the injected class name, on the pattern class), not in the Type's
+     * field list: `decltype(value.current_)` where value is a parameter
+     * of a class-template specialization type resolves here. */
+    if (object_type->cxx_class) {
+        for (TypeParam* class_field = object_type->cxx_class->fields;
+             class_field; class_field = class_field->next) {
+            if (class_field->name && class_field->type &&
+                strcmp(class_field->name, member_name) == 0) {
+                return class_field->type;
+            }
+        }
+        for (struct CxxMember* member = object_type->cxx_class->members;
+             member; member = member->next) {
+            if (member->decl && member->decl->name && member->decl->type &&
+                strcmp(member->decl->name, member_name) == 0) {
+                return member->decl->type;
+            }
+        }
+    }
+    {
+        Type* pattern_type = cxx_pattern_member_type(object_type,
+                                                      member_name);
+        if (pattern_type) return pattern_type;
+    }
+    if (object_type->cxx_dependent && active_template) {
+        /* The owner is a dependent class-template-id; whether a
+         * specialization provides the member cannot be decided until
+         * instantiation (the primary may even be undefined, as with
+         * tuple_size<T>::value).  Defer with a dependent placeholder
+         * instead of erroring. */
+        Type* deferred = type_struct(
+            cxx_join_qualified_name(object_type->tag, member_name));
+        deferred->cxx_dependent = true;
+        deferred->cxx_template_param_index = -1;
+        deferred->cxx_template_param_context = active_template;
+        return deferred;
     }
     rcc_error(loc, "unknown member '%s' in decltype expression", member_name);
     return NULL;
@@ -51809,6 +55876,19 @@ static Type* parse_cxx_decltype_type_legacy(SourceLoc loc) {
     if (check(TOK_IDENT)) {
         const char* name = advance()->value.str_val;
         result = cxx_parser_value_type(name);
+        if (!result) {
+            /* An `auto` local whose type is not yet known records an
+             * untyped value binding carrying its declaration; the
+             * decltype of the local is the type of its initializer. */
+            CxxParserValueBinding* binding =
+                cxx_parser_find_value_binding(name);
+            if (binding && binding->declaration &&
+                binding->declaration->kind == DECL_VAR &&
+                binding->declaration->var_init) {
+                result = cxx_parser_expression_type(
+                    binding->declaration->var_init);
+            }
+        }
         if (!result && check(TOK_LPAREN)) {
             result = cxx_decltype_function_return(name, loc);
         }
@@ -52027,6 +56107,131 @@ static Type* cxx_decltype_parsed_expression_type(Expr* expression,
     }
 }
 
+/* Dependence of a decltype operand through the TYPES recorded on its
+ * subexpressions: `*static_cast<I&&>(value)` mentions no template
+ * parameter name directly, but the cast's target type `I&&` is dependent,
+ * so the whole decltype must defer to instantiation. */
+static bool cxx_decltype_operand_has_dependent_type(Expr* expression) {
+    if (!expression) return false;
+    if (expression->type &&
+        cxx_type_pattern_contains_dependent_component(expression->type,
+                                                      0u)) {
+        return true;
+    }
+    /* cast_type and sizeof_type live in per-kind union alternatives, so
+     * they may only be read for the kinds that set them; on any other node
+     * the same storage holds an unrelated payload (an interned string, a
+     * declaration pointer, ...) and reading it as a Type* crashes. */
+    if (expression->kind == EXPR_CAST && expression->cast_type &&
+        cxx_type_pattern_contains_dependent_component(expression->cast_type,
+                                                      0u)) {
+        return true;
+    }
+    if ((expression->kind == EXPR_SIZEOF ||
+         expression->kind == EXPR_ALIGNOF) &&
+        expression->sizeof_type &&
+        cxx_type_pattern_contains_dependent_component(expression->sizeof_type,
+                                                      0u)) {
+        return true;
+    }
+    switch (expression->kind) {
+        case EXPR_IDENT:
+            return expression->ident_decl && expression->ident_decl->type &&
+                cxx_type_pattern_contains_dependent_component(
+                    expression->ident_decl->type, 0u);
+        case EXPR_DEREF:
+        case EXPR_ADDR:
+        case EXPR_POS:
+        case EXPR_NEG:
+        case EXPR_NOT:
+        case EXPR_BITNOT:
+        case EXPR_PREINC:
+        case EXPR_PREDEC:
+        case EXPR_POSTINC:
+        case EXPR_POSTDEC:
+        case EXPR_SIZEOF:
+        case EXPR_ALIGNOF:
+        case EXPR_NOEXCEPT:
+        case EXPR_CXX_CO_AWAIT:
+        case EXPR_CXX_CO_YIELD:
+            return cxx_decltype_operand_has_dependent_type(
+                expression->unary_operand);
+        case EXPR_CAST:
+            return cxx_decltype_operand_has_dependent_type(
+                expression->cast_expr);
+        case EXPR_MEMBER:
+        case EXPR_PTR_MEMBER:
+            return cxx_decltype_operand_has_dependent_type(
+                expression->member_base);
+        case EXPR_INDEX:
+            return cxx_decltype_operand_has_dependent_type(
+                       expression->index_base) ||
+                cxx_decltype_operand_has_dependent_type(
+                    expression->index_expr);
+        case EXPR_COND:
+            return cxx_decltype_operand_has_dependent_type(
+                       expression->cond_test) ||
+                cxx_decltype_operand_has_dependent_type(
+                    expression->cond_then) ||
+                cxx_decltype_operand_has_dependent_type(
+                    expression->cond_else);
+        case EXPR_CALL:
+            if (cxx_decltype_operand_has_dependent_type(
+                    expression->call_func)) {
+                return true;
+            }
+            for (ExprList* argument = expression->call_args; argument;
+                 argument = argument->next) {
+                if (cxx_decltype_operand_has_dependent_type(argument->expr)) {
+                    return true;
+                }
+            }
+            return false;
+        case EXPR_ADD:
+        case EXPR_SUB:
+        case EXPR_MUL:
+        case EXPR_DIV:
+        case EXPR_MOD:
+        case EXPR_BITAND:
+        case EXPR_BITOR:
+        case EXPR_BITXOR:
+        case EXPR_LSHIFT:
+        case EXPR_RSHIFT:
+        case EXPR_EQ:
+        case EXPR_NE:
+        case EXPR_LT:
+        case EXPR_GT:
+        case EXPR_LE:
+        case EXPR_GE:
+        case EXPR_SPACESHIP:
+        case EXPR_AND:
+        case EXPR_OR:
+        case EXPR_ASSIGN:
+        case EXPR_ADD_ASSIGN:
+        case EXPR_SUB_ASSIGN:
+        case EXPR_MUL_ASSIGN:
+        case EXPR_DIV_ASSIGN:
+        case EXPR_MOD_ASSIGN:
+        case EXPR_AND_ASSIGN:
+        case EXPR_OR_ASSIGN:
+        case EXPR_XOR_ASSIGN:
+        case EXPR_LSHIFT_ASSIGN:
+        case EXPR_RSHIFT_ASSIGN:
+        case EXPR_COMMA:
+        case EXPR_CXX_MEMBER_PTR_DOT:
+        case EXPR_CXX_MEMBER_PTR_ARROW:
+            return cxx_decltype_operand_has_dependent_type(
+                       expression->binary_lhs) ||
+                cxx_decltype_operand_has_dependent_type(
+                    expression->binary_rhs);
+        default:
+            /* Literals and the remaining special forms carry no child
+             * value expressions this walk needs; their recorded types
+             * were already checked above. */
+            return false;
+    }
+}
+
 static Type* parse_cxx_decltype_type(SourceLoc loc) {
     Token* saved_cur = parser.cur;
     Token* saved_prev = parser.prev;
@@ -52037,8 +56242,27 @@ static Type* parse_cxx_decltype_type(SourceLoc loc) {
 
     expect(TOK_DECLTYPE, "decltype");
     expect(TOK_LPAREN, "(");
+    if (check(TOK_AUTO) && parser.cur->next &&
+        parser.cur->next->type == TOK_RPAREN) {
+        /* `decltype(auto)` is a placeholder type, not decltype of an
+         * expression: `auto` alone is not a value expression, so both
+         * operand parsers below reject it.  It appears as a lambda or
+         * function trailing return type (`[&]() -> decltype(auto)`)
+         * and in variable declarations.  Use the same int placeholder
+         * the function-declaration path uses for deduced returns. */
+        advance();
+        advance();
+        return type_int;
+    }
+    /* The decltype operand is a parenthesized expression: register the
+     * parenthesis with the template-argument boundary tracker so a
+     * relational or shift operator inside it (for example
+     * `boolean_testable<decltype(a > b)>` used as a non-type template
+     * argument) is not mistaken for the enclosing template-id's close. */
+    rcc_parser_cxx_template_paren_enter();
     extra_parentheses = check(TOK_LPAREN);
     expression = parse_expression();
+    rcc_parser_cxx_template_paren_leave();
     if (!check(TOK_RPAREN)) {
         parser.cur = saved_cur;
         parser.prev = saved_prev;
@@ -52050,7 +56274,8 @@ static Type* parse_cxx_decltype_type(SourceLoc loc) {
     result = cxx_decltype_parsed_expression_type(expression, loc);
     if (!result) {
         if (active_template &&
-            cxx_expression_is_dependent(expression, active_template)) {
+            (cxx_expression_is_dependent(expression, active_template) ||
+             cxx_decltype_operand_has_dependent_type(expression))) {
             result = type_int;
         } else {
             parser.cur = saved_cur;
@@ -52063,7 +56288,8 @@ static Type* parse_cxx_decltype_type(SourceLoc loc) {
         expression, result, extra_parentheses);
     if (!result) return type_int;
     if (active_template &&
-        cxx_expression_is_dependent(expression, active_template)) {
+        (cxx_expression_is_dependent(expression, active_template) ||
+         cxx_decltype_operand_has_dependent_type(expression))) {
         Type* dependent = ast_arena_alloc(sizeof(*dependent));
         *dependent = *result;
         dependent->cxx_dependent = true;
@@ -52457,6 +56683,146 @@ static void cxx_warn_deprecated_class_template(CxxTemplate* tmpl,
     }
 }
 
+/* The class template whose injected class name is in scope for `tmpl`:
+ * the active template itself when it is that class template, or the
+ * class template on the enclosing chain of an active member template. */
+static bool cxx_template_scope_denotes_active_class(CxxTemplate* scope) {
+    CxxClass* cls = scope->templated_class;
+    if (cls) {
+        for (CxxClass* current = active_class; current;
+             current = current->enclosing_class) {
+            if (current == cls) return true;
+        }
+        return false;
+    }
+    /* The chain record for a class template being defined can be a
+     * bare scope record with neither a namespace nor a templated class
+     * attached yet.  In that case the lexical test is the class chain
+     * itself: a class with the template's name is being defined. */
+    if (!scope->name) return false;
+    for (CxxClass* current = active_class; current;
+         current = current->enclosing_class) {
+        if (current->name && strcmp(current->name, scope->name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static CxxTemplate* cxx_active_class_template_for(CxxTemplate* tmpl) {
+    CxxTemplate* wanted;
+    if (!tmpl) return NULL;
+    wanted = tmpl->primary_template ? tmpl->primary_template : tmpl;
+    for (CxxTemplate* scope = active_template; scope;
+         scope = scope->enclosing_template) {
+        CxxTemplate* primary;
+        if (scope->kind != TMPL_CLASS) continue;
+        primary = scope->primary_template ? scope->primary_template : scope;
+        if (primary == wanted) return scope;
+        /* A forward declaration and the later definition of the same
+         * class template can live in distinct CxxTemplate records, so
+         * name lookup can return a different record than the one on
+         * the active chain.  The chain record whose class is the class
+         * being defined (or one enclosing it) is the same template. */
+        if (scope->name && tmpl->name &&
+            strcmp(scope->name, tmpl->name) == 0 &&
+            (!scope->ns || !tmpl->ns || scope->ns == tmpl->ns) &&
+            cxx_template_scope_denotes_active_class(scope)) {
+            return scope;
+        }
+    }
+    return NULL;
+}
+
+static bool cxx_injected_class_name_applies(CxxTemplate* tmpl,
+                                            CxxClass* known_class) {
+    CxxTemplate* class_template = cxx_active_class_template_for(tmpl);
+    if (!class_template) return false;
+    if (known_class && active_class == known_class) {
+        return class_template->param_count > 0 ||
+               class_template->primary_template != NULL;
+    }
+    return true;
+}
+
+/* Build a dependent member-chain type for a qualified name whose first
+ * segment is a type template parameter: `Traits::size_type`,
+ * `Traits::copy`.  The member of a dependent type cannot be resolved
+ * until substitution, so retain it as a chain anchored at the parameter
+ * type instead of rejecting the name. */
+static Type* cxx_dependent_chain_from_template_param(const char* name) {
+    const char* separator;
+    char* first;
+    Type* t;
+    const char* rest;
+
+    if (!name) return NULL;
+    separator = strstr(name, "::");
+    if (!separator) return NULL;
+    first = cxx_copy_name_span(name, (size_t)(separator - name));
+    if (!is_active_template_type(first)) return NULL;
+    t = type_struct(first);
+    t->cxx_dependent = true;
+    t->cxx_template_param_index = active_template_type_index(first);
+    t->cxx_template_param_context = active_template;
+    rest = separator + 2;
+    for (;;) {
+        const char* next = strstr(rest, "::");
+        char* segment = cxx_copy_name_span(
+            rest, next ? (size_t)(next - rest) : strlen(rest));
+        Type* wrapper = type_struct(
+            cxx_join_qualified_name(t->tag, segment));
+        wrapper->cxx_dependent = true;
+        wrapper->cxx_dependent_member_chain = true;
+        wrapper->cxx_dependent_alias_owner = t;
+        wrapper->cxx_dependent_member_name = rcc_intern(segment);
+        wrapper->cxx_template_param_index = -1;
+        wrapper->cxx_template_param_context = active_template;
+        t = wrapper;
+        if (!next) break;
+        rest = next + 2;
+    }
+    return t;
+}
+
+/* Whether `name` denotes a static data member of `cls`, looking through
+ * base classes and, for a dependent instance whose own member list is
+ * not materialized, through the pattern class of the instance and of
+ * its bases.  Used to tell `Trait<...>::value` (a value) apart from a
+ * nested type while walking a qualified type name. */
+static bool cxx_chain_member_is_value(CxxClass* cls, const char* name,
+                                      unsigned depth) {
+    CxxTemplate* pattern_template;
+    CxxClass* pattern;
+    if (!cls || !name || depth > 8u) return false;
+    if (cxx_class_has_value_member(cls, name, 0u)) return true;
+    pattern_template = cls->template_identity_tmpl
+        ? cls->template_identity_tmpl : cls->templ;
+    pattern = pattern_template ? pattern_template->templated_class : NULL;
+    if (pattern && pattern != cls &&
+        cxx_class_has_value_member(pattern, name, 0u)) {
+        return true;
+    }
+    for (int round = 0; round < 2; ++round) {
+        CxxClass* source = round == 0 ? cls : pattern;
+        if (!source) continue;
+        for (int i = 0; i < source->base_count; ++i) {
+            /* A dependent base has no resolved class; fall back to the
+             * retained base type pattern and its class or template. */
+            CxxClass* base = source->bases[i].base;
+            Type* base_pattern = source->bases[i].type_pattern;
+            if (!base && base_pattern) base = base_pattern->cxx_class;
+            if (!base && base_pattern && base_pattern->cxx_template) {
+                base = base_pattern->cxx_template->templated_class;
+            }
+            if (base && cxx_chain_member_is_value(base, name, depth + 1u)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static Type* parse_cxx_type_spec(void) {
     SourceLoc loc = peek()->loc;
     Type* t = NULL;
@@ -52552,9 +56918,257 @@ static Type* parse_cxx_type_spec(void) {
             typename_resolved = true;
         } else if (cxx_dependent_alias_template_starts()) {
             t = parse_dependent_nested_alias_template_type(loc);
+            /* A dependent template-id may itself be the owner of a
+             * further member type: `Alloc::template rebind<T>::other`.
+             * Retain each trailing segment as a dependent member chain
+             * on the template-id so substitution can resolve it once
+             * the owner is known. */
+            while (check(TOK_SCOPE)) {
+                Token* segment_cur = parser.cur;
+                Token* segment_prev = parser.prev;
+                const char* member_name;
+                Type* wrapper;
+                advance();
+                (void)match(TOK_TEMPLATE);
+                if (!check(TOK_IDENT)) {
+                    parser.cur = segment_cur;
+                    parser.prev = segment_prev;
+                    break;
+                }
+                member_name = rcc_intern(advance()->value.str_val);
+                wrapper = type_struct(
+                    cxx_join_qualified_name(t->tag, member_name));
+                wrapper->cxx_dependent = true;
+                wrapper->cxx_dependent_member_chain = true;
+                wrapper->cxx_dependent_alias_owner = t;
+                wrapper->cxx_dependent_member_name = member_name;
+                wrapper->cxx_template_param_index = -1;
+                wrapper->cxx_template_param_context = active_template;
+                if (check(TOK_LT)) {
+                    Type** chain_args = NULL;
+                    Expr** chain_value_args = NULL;
+                    bool* chain_pack_expansions = NULL;
+                    size_t chain_capacity = 0u;
+                    int chain_count = 0;
+                    bool chain_has_pack = false;
+                    advance();
+                    if (!check(TOK_GT)) {
+                        do {
+                            Type* argument = NULL;
+                            Expr* value_argument = NULL;
+                            argument =
+                                parse_dependent_alias_template_template_argument();
+                            if (!argument &&
+                                cxx_template_argument_starts_type()) {
+                                argument =
+                                    parse_cxx_template_type_argument();
+                            }
+                            if (!argument) {
+                                rcc_parser_set_cxx_template_default_mode(
+                                    true);
+                                value_argument =
+                                    parse_assignment_expression();
+                                rcc_parser_set_cxx_template_default_mode(
+                                    false);
+                                argument = type_int;
+                            }
+                            {
+                                bool pack_expansion = match(TOK_ELLIPSIS);
+                                if (pack_expansion) chain_has_pack = true;
+                                if ((size_t)chain_count == chain_capacity) {
+                                    size_t next_capacity =
+                                        chain_capacity
+                                            ? chain_capacity * 2u : 4u;
+                                    chain_args = ast_arena_grow(
+                                        chain_args,
+                                        sizeof(*chain_args) *
+                                            chain_capacity,
+                                        sizeof(*chain_args) *
+                                            next_capacity);
+                                    chain_value_args = ast_arena_grow(
+                                        chain_value_args,
+                                        sizeof(*chain_value_args) *
+                                            chain_capacity,
+                                        sizeof(*chain_value_args) *
+                                            next_capacity);
+                                    chain_pack_expansions =
+                                        ast_arena_grow(
+                                            chain_pack_expansions,
+                                            sizeof(*chain_pack_expansions) *
+                                                chain_capacity,
+                                            sizeof(*chain_pack_expansions) *
+                                                next_capacity);
+                                    memset(chain_args + chain_capacity, 0,
+                                           sizeof(*chain_args) *
+                                               (next_capacity -
+                                                chain_capacity));
+                                    memset(chain_value_args +
+                                               chain_capacity, 0,
+                                           sizeof(*chain_value_args) *
+                                               (next_capacity -
+                                                chain_capacity));
+                                    memset(chain_pack_expansions +
+                                               chain_capacity, 0,
+                                           sizeof(*chain_pack_expansions) *
+                                               (next_capacity -
+                                                chain_capacity));
+                                    chain_capacity = next_capacity;
+                                }
+                                chain_args[chain_count] =
+                                    argument ? argument : type_int;
+                                chain_value_args[chain_count] =
+                                    value_argument;
+                                chain_pack_expansions[chain_count] =
+                                    pack_expansion;
+                                ++chain_count;
+                            }
+                        } while (match(TOK_COMMA));
+                    }
+                    expect(TOK_GT, ">");
+                    wrapper->cxx_template_args = chain_args;
+                    wrapper->cxx_template_value_args = chain_value_args;
+                    wrapper->cxx_template_arg_pack_expansions =
+                        chain_has_pack ? chain_pack_expansions : NULL;
+                    wrapper->cxx_template_arg_count = chain_count;
+                }
+                t = wrapper;
+            }
             typename_resolved = true;
         } else if (cxx_qualified_class_alias_template_starts()) {
             t = parse_qualified_class_alias_template_type(loc);
+            /* A member may follow the alias specialization, as in
+             * `allocator_traits<Alloc>::template rebind_traits<Target>::
+             * pointer`: retain trailing segments as a dependent member
+             * chain (or resolve them on a concrete class) instead of
+             * leaving the `::` unconsumed. */
+            while (t && check(TOK_SCOPE)) {
+                Token* segment_cur = parser.cur;
+                Token* segment_prev = parser.prev;
+                const char* member_name;
+                advance();
+                (void)match(TOK_TEMPLATE);
+                if (!check(TOK_IDENT)) {
+                    parser.cur = segment_cur;
+                    parser.prev = segment_prev;
+                    break;
+                }
+                member_name = rcc_intern(advance()->value.str_val);
+                if (!t->cxx_dependent && t->cxx_class) {
+                    Type* resolved = NULL;
+                    if (cxx_class_resolve_nested_type_path(
+                            t->cxx_class, member_name, active_class,
+                            &resolved, NULL, NULL) && resolved) {
+                        t = resolved;
+                        continue;
+                    }
+                    rcc_error(loc,
+                              "typename must name a nested type of a "
+                              "class type");
+                    t = type_int;
+                    break;
+                }
+                {
+                    Type* wrapper = type_struct(
+                        cxx_join_qualified_name(t->tag, member_name));
+                    wrapper->cxx_dependent = true;
+                    wrapper->cxx_dependent_member_chain = true;
+                    wrapper->cxx_dependent_alias_owner = t;
+                    wrapper->cxx_dependent_member_name = member_name;
+                    wrapper->cxx_template_param_index = -1;
+                    wrapper->cxx_template_param_context = active_template;
+                    t = wrapper;
+                }
+                if (check(TOK_LT)) {
+                    /* Member template-id segment: record its arguments
+                     * on the chain wrapper like the dependent-alias
+                     * continuation does. */
+                    Type** chain_args = NULL;
+                    Expr** chain_value_args = NULL;
+                    bool* chain_pack_expansions = NULL;
+                    size_t chain_capacity = 0u;
+                    int chain_count = 0;
+                    bool chain_has_pack = false;
+                    advance();
+                    if (!check(TOK_GT)) {
+                        do {
+                            Type* argument = NULL;
+                            Expr* value_argument = NULL;
+                            argument =
+                                parse_dependent_alias_template_template_argument();
+                            if (!argument &&
+                                cxx_template_argument_starts_type()) {
+                                argument =
+                                    parse_cxx_template_type_argument();
+                            }
+                            if (!argument) {
+                                rcc_parser_set_cxx_template_default_mode(
+                                    true);
+                                value_argument =
+                                    parse_assignment_expression();
+                                rcc_parser_set_cxx_template_default_mode(
+                                    false);
+                                argument = type_int;
+                            }
+                            {
+                                bool pack_expansion = match(TOK_ELLIPSIS);
+                                if (pack_expansion) chain_has_pack = true;
+                                if ((size_t)chain_count == chain_capacity) {
+                                    size_t next_capacity =
+                                        chain_capacity
+                                            ? chain_capacity * 2u : 4u;
+                                    chain_args = ast_arena_grow(
+                                        chain_args,
+                                        sizeof(*chain_args) *
+                                            chain_capacity,
+                                        sizeof(*chain_args) *
+                                            next_capacity);
+                                    chain_value_args = ast_arena_grow(
+                                        chain_value_args,
+                                        sizeof(*chain_value_args) *
+                                            chain_capacity,
+                                        sizeof(*chain_value_args) *
+                                            next_capacity);
+                                    chain_pack_expansions =
+                                        ast_arena_grow(
+                                            chain_pack_expansions,
+                                            sizeof(*chain_pack_expansions) *
+                                                chain_capacity,
+                                            sizeof(*chain_pack_expansions) *
+                                                next_capacity);
+                                    memset(chain_args + chain_capacity, 0,
+                                           sizeof(*chain_args) *
+                                               (next_capacity -
+                                                chain_capacity));
+                                    memset(chain_value_args +
+                                               chain_capacity, 0,
+                                           sizeof(*chain_value_args) *
+                                               (next_capacity -
+                                                chain_capacity));
+                                    memset(chain_pack_expansions +
+                                               chain_capacity, 0,
+                                           sizeof(*chain_pack_expansions) *
+                                               (next_capacity -
+                                                chain_capacity));
+                                    chain_capacity = next_capacity;
+                                }
+                                chain_args[chain_count] =
+                                    argument ? argument : type_int;
+                                chain_value_args[chain_count] =
+                                    value_argument;
+                                chain_pack_expansions[chain_count] =
+                                    pack_expansion;
+                                ++chain_count;
+                            }
+                        } while (match(TOK_COMMA));
+                    }
+                    expect(TOK_GT, ">");
+                    t->cxx_template_args = chain_args;
+                    t->cxx_template_value_args = chain_value_args;
+                    t->cxx_template_arg_pack_expansions =
+                        chain_has_pack ? chain_pack_expansions : NULL;
+                    t->cxx_template_arg_count = chain_count;
+                }
+            }
             typename_resolved = true;
         } else if (check(TOK_DECLTYPE) ||
                    cxx_template_id_followed_by_scope(&owner_template_name)) {
@@ -52640,6 +57254,53 @@ static Type* parse_cxx_type_spec(void) {
                             saw_member = true;
                             if (check(TOK_SCOPE)) continue;
                             break;
+                        }
+                        if (owner_pattern_class &&
+                            !(owner_type->cxx_template &&
+                              owner_type->cxx_template
+                                      ->specialization_count > 0)) {
+                            /* A nested type alias of the pattern class
+                             * resolves exactly as in the non-dependent
+                             * path below; keeping it a dependent member
+                             * placeholder would make an out-of-class
+                             * definition's `typename Owner<...>::alias`
+                             * return type mismatch the in-class
+                             * declaration, which records the alias
+                             * target.  When the primary has partial or
+                             * explicit specializations, the member may
+                             * come from one of them instead, so the
+                             * dependent placeholder must be kept. */
+                            bool pattern_alias_ambiguous = false;
+                            bool pattern_alias_accessible = false;
+                            CxxTypeAlias* pattern_alias =
+                                cxx_class_find_inherited_type_alias(
+                                    owner_pattern_class, member_name,
+                                    active_class, &pattern_alias_ambiguous,
+                                    &pattern_alias_accessible);
+                            if (pattern_alias && pattern_alias_accessible) {
+                                /* The eager resolution is only sound
+                                 * when the alias target does not mention
+                                 * the owner template's own parameters:
+                                 * a target such as `using type = T;`
+                                 * is expressed in the pattern's context,
+                                 * and recording it directly loses the
+                                 * owner instance's argument binding, so
+                                 * later substitution under another
+                                 * template leaves the pattern parameter
+                                 * in place.  Keep the dependent member
+                                 * placeholder for those aliases. */
+                                bool alias_depends_on_owner =
+                                    cxx_type_references_template_context(
+                                        owner_type->cxx_template,
+                                        pattern_alias->type, 0u);
+                                if (!alias_depends_on_owner) {
+                                    owner_type = pattern_alias->type;
+                                    typename_resolved = true;
+                                    saw_member = true;
+                                    if (check(TOK_SCOPE)) continue;
+                                    break;
+                                }
+                            }
                         }
                         char* nested_path = NULL;
                         size_t nested_capacity = 0u;
@@ -52828,6 +57489,47 @@ static Type* parse_cxx_type_spec(void) {
             }
         }
 
+        if (!typename_resolved &&
+            (check(TOK_IDENT) || check(TOK_SCOPE))) {
+            /* `typename ns::template_id<args>`: a namespace-qualified
+             * class/alias template specialization used as the whole
+             * type (the typename-specifier form of a simple type
+             * specifier).  The branches above cover class owners and
+             * member continuations only.  Recognize the shape by a
+             * token walk, then let the ordinary type parser produce
+             * the specialization. */
+            Token* walk = parser.cur;
+            bool shape = false;
+            if (walk && walk->type == TOK_SCOPE) walk = walk->next;
+            if (walk && walk->type == TOK_IDENT) {
+                walk = walk->next;
+                while (walk && walk->type == TOK_SCOPE && walk->next &&
+                       walk->next->type == TOK_IDENT) {
+                    walk = walk->next->next;
+                }
+                shape = walk && walk->type == TOK_LT;
+            }
+            if (shape) {
+                Token* saved_cur = parser.cur;
+                Token* saved_prev = parser.prev;
+                bool suppress_before = g_suppress_errors;
+                int suppressed_before = g_suppressed_error_count;
+                Type* parsed;
+                g_suppress_errors = true;
+                parsed = parse_cxx_type_spec();
+                g_suppress_errors = suppress_before;
+                if (parsed &&
+                    g_suppressed_error_count == suppressed_before &&
+                    !check(TOK_SCOPE)) {
+                    t = parsed;
+                    typename_resolved = true;
+                } else {
+                    parser.cur = saved_cur;
+                    parser.prev = saved_prev;
+                }
+            }
+        }
+
         if (!typename_resolved) {
             if (check(TOK_IDENT) && parser.cur->next &&
                 parser.cur->next->type == TOK_LT) {
@@ -52906,14 +57608,35 @@ static Type* parse_cxx_type_spec(void) {
                          owner_type->cxx_template)) {
                         const char* dependent_owner = owner_name
                             ? owner_name : owner_type->tag;
-                        t = ast_arena_alloc(sizeof(*t));
-                        *t = *owner_type;
-                        t->tag = cxx_join_qualified_name(
-                            dependent_owner, member_name);
-                        t->cxx_dependent = true;
-                        t->cxx_template_param_index =
-                            owner_type->cxx_template_param_index;
-                        t->cxx_dependent_member_name = member_name;
+                        if (owner_type->cxx_dependent_member_name ||
+                            owner_type->cxx_dependent_member_chain) {
+                            /* The owner is itself a dependent member
+                             * type (for example a member alias whose
+                             * target is `step_h<T>::type`).  Overwriting
+                             * its member name with the new segment
+                             * would discard the intermediate member and
+                             * resolve the new segment against the
+                             * wrong class; keep the segment as a
+                             * member chain on the owner instead. */
+                            t = type_struct(cxx_join_qualified_name(
+                                dependent_owner, member_name));
+                            t->cxx_dependent = true;
+                            t->cxx_dependent_member_chain = true;
+                            t->cxx_dependent_alias_owner = owner_type;
+                            t->cxx_dependent_member_name = member_name;
+                            t->cxx_template_param_index = -1;
+                            t->cxx_template_param_context =
+                                active_template;
+                        } else {
+                            t = ast_arena_alloc(sizeof(*t));
+                            *t = *owner_type;
+                            t->tag = cxx_join_qualified_name(
+                                dependent_owner, member_name);
+                            t->cxx_dependent = true;
+                            t->cxx_template_param_index =
+                                owner_type->cxx_template_param_index;
+                            t->cxx_dependent_member_name = member_name;
+                        }
                     } else if (has_nested_suffix && owner_class) {
                         Type* resolved_type = NULL;
                         bool path_ambiguous = false;
@@ -53016,6 +57739,29 @@ static Type* parse_cxx_type_spec(void) {
             strcmp(name, active_class->name) == 0) {
             known_class = active_class;
         }
+        if (!known_class && active_class && name && !strstr(name, "::")) {
+            /* A nested class sees the enclosing classes' scopes: their
+             * nested classes (and the enclosing classes' own injected
+             * names) are visible unqualified inside the nested class's
+             * definition, e.g. common_iterator's tag types named in
+             * storage_t's constructors. */
+            for (CxxClass* scope = active_class->enclosing_class; scope;
+                 scope = scope->enclosing_class) {
+                if (scope->name && strcmp(name, scope->name) == 0) {
+                    known_class = scope;
+                    break;
+                }
+                {
+                    CxxNestedClassTemplate* nested =
+                        cxx_class_find_nested_template(scope, name);
+                    if (nested && nested->declaration &&
+                        nested->declaration->templated_class) {
+                        known_class = nested->declaration->templated_class;
+                        break;
+                    }
+                }
+            }
+        }
         t = known_class ? known_class->type : NULL;
         if (!t) {
             rcc_error(loc, "unknown C++ class type '%s'", name);
@@ -53083,6 +57829,8 @@ static Type* parse_cxx_type_spec(void) {
                           ? initial_nested_owner->name : "<unnamed>");
         }
 
+        Token* chain_saved_cur = parser.cur;
+        Token* chain_saved_prev = parser.prev;
         if (!owner_type || !match(TOK_SCOPE) || !check(TOK_IDENT)) {
             rcc_error(loc,
                       "template-id qualified type must name a nested type");
@@ -53185,6 +57933,19 @@ static Type* parse_cxx_type_spec(void) {
                               owner_class && owner_class->name
                                   ? owner_class->name : template_name);
                     t = type_int;
+                } else if (owner_class &&
+                           cxx_chain_member_is_value(owner_class,
+                                                     member_name, 0u)) {
+                    /* The member is a static data member, not a type:
+                     * `Trait<...>::value` in an expression was probed
+                     * as a type name.  Restore the tokens to the `::`
+                     * and return the owner type so the caller can
+                     * reject the type parse and parse an expression
+                     * instead. */
+                    parser.cur = chain_saved_cur;
+                    parser.prev = chain_saved_prev;
+                    t = owner_type;
+                    break;
                 } else {
                     rcc_error(loc,
                               "class template '%s' has no accessible nested type '%s'",
@@ -53194,6 +57955,8 @@ static Type* parse_cxx_type_spec(void) {
                 if (!check(TOK_SCOPE)) break;
                 owner_type = t;
                 owner_class = owner_type ? owner_type->cxx_class : NULL;
+                chain_saved_cur = parser.cur;
+                chain_saved_prev = parser.prev;
                 if (!owner_class || !match(TOK_SCOPE) ||
                     !check(TOK_IDENT)) {
                     rcc_error(loc,
@@ -53217,6 +57980,28 @@ static Type* parse_cxx_type_spec(void) {
         CxxNestedClassTemplate* nested_class_template = check(TOK_LT)
             ? find_nested_class_template(name, &nested_class_template_owner)
             : NULL;
+        if (!nested_class_template && active_class && !strstr(name, "::") &&
+            check(TOK_LT)) {
+            /* An unqualified nested class-template-id naming a member of
+             * the class being defined (or an enclosing class):
+             * `callable<F>` inside function<R(Args...)>.  The qualified
+             * lookup above requires a `::` owner, so route the name
+             * through the enclosing scopes' nested-template lists and
+             * let the ordinary nested specialization parse below consume
+             * the argument list; falling through to the bare pattern
+             * class would drop the arguments and all dependence. */
+            for (CxxClass* scope = active_class; scope;
+                 scope = scope->enclosing_class) {
+                CxxNestedClassTemplate* nested =
+                    cxx_class_find_nested_template(scope, name);
+                if (nested && nested->declaration &&
+                    nested->declaration->kind == TMPL_CLASS) {
+                    nested_class_template = nested;
+                    nested_class_template_owner = scope;
+                    break;
+                }
+            }
+        }
         CxxClass* class_scope_alias_template_owner = NULL;
         bool class_scope_alias_template_ambiguous = false;
         bool class_scope_alias_template_accessible = false;
@@ -53250,10 +58035,60 @@ static Type* parse_cxx_type_spec(void) {
             strcmp(name, active_class->name) == 0) {
             known_class = active_class;
         }
+        if (!known_class && active_class && name && !strstr(name, "::")) {
+            /* A nested class sees the enclosing classes' scopes: their
+             * nested classes (and the enclosing classes' own injected
+             * names) are visible unqualified inside the nested class's
+             * definition, e.g. common_iterator's tag types named in
+             * storage_t's constructors. */
+            for (CxxClass* scope = active_class->enclosing_class; scope;
+                 scope = scope->enclosing_class) {
+                if (scope->name && strcmp(name, scope->name) == 0) {
+                    known_class = scope;
+                    break;
+                }
+                {
+                    CxxNestedClassTemplate* nested =
+                        cxx_class_find_nested_template(scope, name);
+                    if (nested && nested->declaration &&
+                        nested->declaration->templated_class) {
+                        known_class = nested->declaration->templated_class;
+                        break;
+                    }
+                }
+            }
+        }
         Type* known_type = rcc_parser_lookup_type(name);
         bool known_type_ambiguous =
             rcc_parser_type_lookup_is_ambiguous(name);
         if (known_type_ambiguous) known_class = NULL;
+        if (!known_class && !known_type && active_class &&
+            name && !strstr(name, "::")) {
+            /* A class's members also see the nested types and type
+             * aliases of the class itself and of enclosing classes
+             * unqualified: the enclosing class names its nested classes
+             * as member types, and a nested class's members use the
+             * enclosing class's aliases (e.g. istreambuf_iterator's
+             * nested `proxy` and the `streambuf_type` alias it uses). */
+            for (CxxClass* scope = active_class; scope && !known_class &&
+                 !known_type; scope = scope->enclosing_class) {
+                CxxNestedClassTemplate* nested =
+                    cxx_class_find_nested_template(scope, name);
+                if (nested && nested->declaration &&
+                    nested->declaration->templated_class) {
+                    known_class = nested->declaration->templated_class;
+                    break;
+                }
+                {
+                    CxxTypeAlias* alias =
+                        cxx_class_find_type_alias(scope, name);
+                    if (alias && alias->type) {
+                        known_type = alias->type;
+                        break;
+                    }
+                }
+            }
+        }
         if (class_scope_alias_template_ambiguous) {
             rcc_error(loc,
                       "nested alias template '%s' is ambiguous in class '%s'",
@@ -53311,29 +58146,48 @@ static Type* parse_cxx_type_spec(void) {
             known_type->cxx_scope_identity) {
             known_class = known_type->cxx_class;
         }
-        if (t) {
+        if (t && !(tmpl && check(TOK_LT))) {
             /* A class-scope alias was resolved above, before namespace types
-             * and class templates with the same unqualified spelling. */
-        } else if (!check(TOK_LT) && known_class &&
-                   active_class == known_class &&
-                   active_template &&
-                   active_template->kind == TMPL_CLASS &&
-                   active_template->param_count > 0) {
+             * and class templates with the same unqualified spelling.  An
+             * explicit template argument list overrides that resolution:
+             * inside a member template, `pair<U1, U2>` names a
+             * specialization of the enclosing class template, not the
+             * injected class type that `pair` alone would denote. */
+        } else if (!check(TOK_LT) && tmpl && active_class &&
+                   cxx_injected_class_name_applies(tmpl, known_class)) {
             /* Inside a class-template definition the injected class name is
-             * the current specialization, not a CTAD placeholder. */
-            t = type_struct(name);
-            t->cxx_dependent = true;
+             * the current specialization, not a CTAD placeholder.  An
+             * explicit specialization (template<>) has no parameters of its
+             * own, but the injected name still denotes that specialization:
+             * use its concrete class type directly instead of a dependent
+             * carrier.  The same applies inside a member template of the
+             * class, where the active template is the member template and
+             * the class template is found on its enclosing chain. */
+            CxxTemplate* class_template = cxx_active_class_template_for(tmpl);
+            if (class_template && class_template->param_count == 0 &&
+                class_template->primary_template) {
+                t = active_class->type;
+            } else {
+                t = type_struct(name);
+                t->cxx_dependent = true;
+            }
         } else if (tmpl && !check(TOK_LT)) {
             bool direct_initialization = check(TOK_IDENT) &&
                 (check_next(TOK_LPAREN) || check_next(TOK_LBRACE));
             bool default_initialization = check(TOK_IDENT) &&
                 check_next(TOK_SEMICOLON);
+            /* Copy initialization deduces too: `box copy = value;`
+             * deduces from the initializer's type (or from a guide
+             * matching it), exactly like the direct form. */
+            bool copy_initialization = check(TOK_IDENT) &&
+                check_next(TOK_ASSIGN);
             if (!rcc_parser_cxx_standard_at_least(17)) {
                 rcc_error(loc,
                           "class template argument deduction requires "
                           "C++17 or newer");
                 t = type_int;
-            } else if (!direct_initialization && !default_initialization) {
+            } else if (!direct_initialization && !default_initialization &&
+                       !copy_initialization) {
                 rcc_error(loc,
                           "class template argument deduction requires "
                           "direct initialization");
@@ -53677,6 +58531,10 @@ static Type* parse_cxx_type_spec(void) {
             t->cxx_dependent = true;
             t->cxx_template_param_index = active_template_type_index(name);
             t->cxx_template_param_context = active_template;
+        } else if ((t = cxx_dependent_chain_from_template_param(name)) !=
+                   NULL) {
+            /* A member of a type template parameter (`Traits::copy`,
+             * `Traits::size_type`) is a dependent member chain. */
         } else {
             if (check(TOK_LT)) {
                 rcc_error(loc, "unknown C++ class template '%s'", name);
@@ -53893,7 +58751,20 @@ Expr* rcc_parse_cxx_special_expression(void) {
         if (match(TOK_LPAREN)) {
             value_init = check(TOK_RPAREN);
             while (!check(TOK_RPAREN) && !at_end()) {
-                exprlist_append(&new_args, parse_assignment_expression());
+                Expr* argument = parse_assignment_expression();
+                /* A constructor argument may be a pack expansion:
+                 * `new T(forward<Args>(args)...)`. */
+                if (argument && match(TOK_ELLIPSIS)) {
+                    argument->cxx_pack_expansion = true;
+                    if (argument->kind == EXPR_IDENT &&
+                        argument->ident_name) {
+                        argument->cxx_pack_expansion_name =
+                            argument->ident_name;
+                    } else {
+                        argument->cxx_pack_expansion_pattern = argument;
+                    }
+                }
+                exprlist_append(&new_args, argument);
                 if (!match(TOK_COMMA)) break;
             }
             expect(TOK_RPAREN, ")");
@@ -53901,14 +58772,30 @@ Expr* rcc_parse_cxx_special_expression(void) {
             brace_init = true;
             value_init = check(TOK_RBRACE);
             while (!check(TOK_RBRACE) && !at_end()) {
-                exprlist_append(&new_args, parse_assignment_expression());
+                Expr* argument = parse_assignment_expression();
+                if (argument && match(TOK_ELLIPSIS)) {
+                    argument->cxx_pack_expansion = true;
+                    if (argument->kind == EXPR_IDENT &&
+                        argument->ident_name) {
+                        argument->cxx_pack_expansion_name =
+                            argument->ident_name;
+                    } else {
+                        argument->cxx_pack_expansion_pattern = argument;
+                    }
+                }
+                exprlist_append(&new_args, argument);
                 if (!match(TOK_COMMA)) break;
             }
             expect(TOK_RBRACE, "}");
         }
         if (!object_type || object_type == type_void ||
             object_type->kind == TYPE_FUNC ||
-            !type_is_complete(object_type)) {
+            (!type_is_complete(object_type) &&
+             !cxx_type_pattern_contains_dependent_component(object_type,
+                                                            0u))) {
+            /* A dependent object type (a template parameter or a type
+             * built from one) is complete or not only at instantiation;
+             * do not reject `new I(...)` inside a template definition. */
             rcc_error(loc, "new requires a complete object type");
         }
         bytes = expr_sizeof_type(object_type, loc);
@@ -54001,8 +58888,54 @@ Expr* rcc_parse_cxx_dependent_member(void) {
     base = expr_ident(owner_name, loc);
     base->type = dependent;
     result = expr_member(base, member_name, loc);
+    /* The base is a type name, not a value: semantic analysis must use
+     * its recorded dependent type rather than resolving the identifier
+     * (which would report the template parameter as undefined). */
+    result->cxx_member_qualified_type = true;
     if (has_template_keyword) {
         (void)rcc_parse_cxx_member_template_arguments(result);
+    }
+    /* A member selected through a nested type of the parameter
+     * (`Duration::period::num`, mutex.h) continues the chain: the
+     * segment just read names a dependent nested type, not the member,
+     * so rebuild the access on the dependent member-chain type for the
+     * owner spelling accumulated so far and repeat for the next
+     * segment. */
+    {
+        const char* owner_chain = owner_name;
+        while (check(TOK_SCOPE) && parser.cur->next &&
+               (parser.cur->next->type == TOK_IDENT ||
+                parser.cur->next->type == TOK_TEMPLATE)) {
+            const char* joined =
+                cxx_join_qualified_name(owner_chain, member_name);
+            Type* chain_type =
+                cxx_dependent_chain_from_template_param(joined);
+            bool segment_template;
+            const char* next_member;
+            Expr* chain_base;
+            if (!chain_type) {
+                parser.cur = saved_cur;
+                parser.prev = saved_prev;
+                return NULL;
+            }
+            advance(); /* consume :: */
+            segment_template = match(TOK_TEMPLATE);
+            if (!check(TOK_IDENT)) {
+                parser.cur = saved_cur;
+                parser.prev = saved_prev;
+                return NULL;
+            }
+            next_member = advance()->value.str_val;
+            chain_base = expr_ident(joined, loc);
+            chain_base->type = chain_type;
+            result = expr_member(chain_base, next_member, loc);
+            result->cxx_member_qualified_type = true;
+            if (segment_template) {
+                (void)rcc_parse_cxx_member_template_arguments(result);
+            }
+            owner_chain = joined;
+            member_name = next_member;
+        }
     }
     return result;
 }
@@ -54029,12 +58962,53 @@ Expr* rcc_parse_cxx_qualified_template_member(void) {
     name = parse_qualified_name();
     tmpl = check(TOK_LT) ? find_class_template(name) : NULL;
     if (!tmpl) {
+        /* An alias template specialization names a class type too:
+         * `ratio_divide<Period, typename To::period>::num` in
+         * duration_cast is a member access on the alias's target. */
+        CxxTemplate* alias_tmpl = check(TOK_LT)
+            ? find_alias_template(name) : NULL;
+        if (!alias_tmpl) {
+            /* An unqualified nested class-template-id of the enclosing
+             * class: `callable<target_type>::fits_inline()` inside a
+             * member of the class template that declares `callable`.
+             * find_class_template does not search nested templates for
+             * unqualified names, so walk the enclosing class chain the
+             * same way the type parser does. */
+            bool nested_resolved = false;
+            if (check(TOK_LT) && active_class && !strstr(name, "::")) {
+                for (CxxClass* scope = active_class; scope;
+                     scope = scope->enclosing_class) {
+                    CxxNestedClassTemplate* nested =
+                        cxx_class_find_nested_template(scope, name);
+                    if (nested && nested->declaration &&
+                        nested->declaration->kind == TMPL_CLASS) {
+                        type = parse_class_template_specialization_for_owner(
+                            nested->declaration, scope, loc);
+                        nested_resolved = type != NULL;
+                        break;
+                    }
+                }
+            }
+            if (!nested_resolved) {
+                parser.cur = saved_cur;
+                parser.prev = saved_prev;
+                return NULL;
+            }
+        } else {
+            type = parse_alias_template_specialization(alias_tmpl, loc, NULL);
+        }
+    } else {
+        type = parse_class_template_specialization(tmpl, loc);
+    }
+    if (!type || !match(TOK_SCOPE)) {
         parser.cur = saved_cur;
         parser.prev = saved_prev;
         return NULL;
     }
-    type = parse_class_template_specialization(tmpl, loc);
-    if (!type || !match(TOK_SCOPE) || !check(TOK_IDENT)) {
+    /* A member template of a dependent owner is spelled with the
+     * `template` disambiguator: `impl<...>::template compare<Cat>(...)`. */
+    (void)match(TOK_TEMPLATE);
+    if (!check(TOK_IDENT)) {
         parser.cur = saved_cur;
         parser.prev = saved_prev;
         return NULL;
@@ -54047,6 +59021,9 @@ Expr* rcc_parse_cxx_qualified_template_member(void) {
         base->type = type;
         result = expr_member(base, member_name, loc);
         result->cxx_member_qualified_type = true;
+        if (check(TOK_LT)) {
+            (void)rcc_parse_cxx_member_template_arguments(result);
+        }
         return result;
     }
     if (!type->cxx_class) {
@@ -54087,6 +59064,46 @@ Expr* rcc_parse_cxx_qualified_template_member(void) {
             return NULL;
         }
     }
+    {
+        /* A static member FUNCTION template of a concrete owner
+         * (`ops<8>::load(ptr)`): the member loop below would bind the
+         * unsubstituted pattern declaration, and semantic analysis
+         * would then check the call arguments against the pattern's
+         * placeholder parameter types.  Route the call through the
+         * function-template machinery with the member template as the
+         * sole candidate, mirroring the variable-template branch
+         * above. */
+        CxxTemplate* member_function_template =
+            cxx_find_member_function_template(cls, member_name);
+        bool member_is_static = false;
+        if (member_function_template) {
+            for (struct CxxMember* member = cls->members; member;
+                 member = member->next) {
+                if (member->method &&
+                    member->method->member_template ==
+                        member_function_template) {
+                    member_is_static = member->is_static &&
+                        member->method->is_static;
+                    break;
+                }
+            }
+        }
+        if (member_function_template && member_is_static &&
+            (check(TOK_LPAREN) || check(TOK_LT))) {
+            CxxTemplate* saved_candidate =
+                qualified_function_template_candidate;
+            qualified_function_template_candidate =
+                member_function_template;
+            parser.cur = member_token;
+            parser.prev = member_previous;
+            result = rcc_parse_cxx_template_call();
+            qualified_function_template_candidate = saved_candidate;
+            if (result) return result;
+            parser.cur = saved_cur;
+            parser.prev = saved_prev;
+            return NULL;
+        }
+    }
     for (struct CxxMember* member = cls->members; member;
          member = member->next) {
         const char* final_name;
@@ -54106,6 +59123,162 @@ Expr* rcc_parse_cxx_qualified_template_member(void) {
     }
     if (!result) {
         Expr* base = expr_ident(name, loc);
+        base->type = type;
+        result = expr_member(base, member_name, loc);
+        result->cxx_member_qualified_type = true;
+    }
+    return result;
+}
+
+/* Parse a static member selected through a type alias, such as
+ * `normalized_denominator::low` where the alias names a class template
+ * specialization.  The common qualified-name parser leaves the whole
+ * spelling as one unresolved identifier because the qualifier is an
+ * alias rather than a class name, so constant evaluation cannot find
+ * the member's declaration.  Transactional: only the exact
+ * `alias :: member` form whose alias resolves to a class type and
+ * whose member is a static data member is claimed. */
+Expr* rcc_parse_cxx_alias_qualified_member(void) {
+    Token* saved_cur = parser.cur;
+    Token* saved_prev = parser.prev;
+    SourceLoc loc = peek()->loc;
+    const char* qualified;
+    const char* separator;
+    char* owner_name;
+    const char* member_name;
+    Type* owner_type = NULL;
+    CxxClass* cls;
+    Expr* result = NULL;
+
+    if (!check(TOK_IDENT) && !check(TOK_SCOPE)) return NULL;
+    qualified = parse_qualified_name();
+    if (!qualified) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    separator = strrchr(qualified, ':');
+    if (!separator || separator <= qualified || separator[-1] != ':') {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    owner_name = cxx_copy_name_span(
+        qualified, (size_t)(separator - qualified - 1));
+    if (owner_name[0] == ':' && owner_name[1] == ':') owner_name += 2;
+    member_name = separator + 1;
+    owner_type = rcc_parser_lookup_type(owner_name);
+    if (!owner_type && active_class && !strstr(owner_name, "::")) {
+        for (CxxClass* scope = active_class; scope && !owner_type;
+             scope = scope->enclosing_class) {
+            bool ambiguous = false;
+            bool accessible = false;
+            CxxTypeAlias* alias = cxx_class_find_inherited_type_alias(
+                scope, owner_name, active_class, &ambiguous, &accessible);
+            if (alias && accessible) owner_type = alias->type;
+        }
+    }
+    if (!owner_type) {
+        bool ambiguous = false;
+        bool accessible = false;
+        CxxTypeAlias* alias = find_qualified_class_type_alias(
+            owner_name, NULL, &ambiguous, &accessible);
+        if (alias && accessible) owner_type = alias->type;
+    }
+    if (!owner_type) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    if (owner_type->cxx_dependent) {
+        Expr* base = expr_ident(owner_name, loc);
+        base->type = owner_type;
+        result = expr_member(base, member_name, loc);
+        result->cxx_member_qualified_type = true;
+        return result;
+    }
+    cls = owner_type->cxx_class;
+    if (!cls) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    for (struct CxxMember* member = cls->members; member;
+         member = member->next) {
+        const char* final_name;
+        Decl* declaration = member->decl;
+        if (!member->is_static || !declaration ||
+            declaration->kind != DECL_VAR || !declaration->name) {
+            continue;
+        }
+        final_name = strrchr(declaration->name, ':');
+        final_name = final_name ? final_name + 1 : declaration->name;
+        if (strcmp(final_name, member_name) != 0) continue;
+        result = expr_ident(declaration->name, loc);
+        result->ident_decl = declaration;
+        result->type = declaration->type;
+        break;
+    }
+    if (!result) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    return result;
+}
+
+/* Parse a member selected through a decltype specifier in an expression,
+ * such as `decltype(test<F, Args...>(0))::value` in libcxx's <concepts>.
+ * A decltype specifier may appear as a nested-name-specifier, which the
+ * common expression grammar does not otherwise accept.  The hook is
+ * transactional: anything that is not exactly `decltype(...) :: member`
+ * restores the token cursor for the normal expression parser. */
+Expr* rcc_parse_cxx_decltype_member(void) {
+    Token* saved_cur = parser.cur;
+    Token* saved_prev = parser.prev;
+    SourceLoc loc = peek()->loc;
+    Type* type;
+    const char* member_name;
+    Expr* result = NULL;
+
+    if (!check(TOK_DECLTYPE)) return NULL;
+    type = parse_cxx_type_spec();
+    if (!type || !match(TOK_SCOPE)) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    (void)match(TOK_TEMPLATE);
+    if (!check(TOK_IDENT)) {
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        return NULL;
+    }
+    member_name = advance()->value.str_val;
+
+    if (!type->cxx_dependent && type->cxx_class) {
+        CxxClass* cls = type->cxx_class;
+        for (struct CxxMember* member = cls->members; member;
+             member = member->next) {
+            const char* final_name;
+            Decl* declaration = member->decl;
+            if (!member->is_static || !declaration ||
+                (declaration->kind != DECL_VAR &&
+                 declaration->kind != DECL_FUNC) ||
+                !declaration->name) {
+                continue;
+            }
+            final_name = strrchr(declaration->name, ':');
+            final_name = final_name ? final_name + 1 : declaration->name;
+            if (strcmp(final_name, member_name) != 0) continue;
+            result = expr_ident(declaration->name, loc);
+            result->ident_decl = declaration;
+            result->type = declaration->type;
+            break;
+        }
+    }
+    if (!result) {
+        Expr* base = expr_ident(type->tag ? type->tag : "decltype", loc);
         base->type = type;
         result = expr_member(base, member_name, loc);
         result->cxx_member_qualified_type = true;
@@ -54457,6 +59630,23 @@ Type* rcc_parser_cxx_destructor_type(const char* name) {
     if (!name || !*name) return NULL;
     type = rcc_parser_lookup_type(name);
     if (type) return type;
+    /* A pseudo-destructor may name the class being defined (its
+     * injected class name, `this->~box()`) or a nested class of it
+     * (`this->~callable()`); neither is in the namespace type registry
+     * while the definition is being parsed. */
+    for (CxxClass* scope = active_class; scope;
+         scope = scope->enclosing_class) {
+        CxxNestedClassTemplate* nested;
+        if (scope->name && strcmp(scope->name, name) == 0 && scope->type) {
+            return scope->type;
+        }
+        nested = cxx_class_find_nested_template(scope, name);
+        if (nested && nested->declaration &&
+            nested->declaration->templated_class &&
+            nested->declaration->templated_class->type) {
+            return nested->declaration->templated_class->type;
+        }
+    }
     parameter_index = active_template_type_index(name);
     if (parameter_index < 0) return NULL;
     type = type_struct(rcc_intern(name));
@@ -54876,6 +60066,8 @@ Stmt* rcc_parse_cxx_range_for_statement(void) {
 
 static Stmt* parse_cxx_dependent_local_declaration(void) {
     SourceLoc loc = peek()->loc;
+    Token* saved_cur = parser.cur;
+    Token* saved_prev = parser.prev;
     Type* base_type = NULL;
     Token* name;
     StmtList* declarations = NULL;
@@ -54897,6 +60089,20 @@ static Stmt* parse_cxx_dependent_local_declaration(void) {
         base_type = parse_cxx_type_spec();
     }
 
+    if (!is_auto && !is_decltype_auto && base_type &&
+        (check(TOK_LPAREN) || check(TOK_LBRACE))) {
+        /* No declarator follows the type: this is an expression
+         * statement — a functional cast such as
+         * `typename traits<I>::category();` — not a declaration. */
+        parser.cur = saved_cur;
+        parser.prev = saved_prev;
+        {
+            Expr* expression = parse_assignment_expression();
+            expect(TOK_SEMICOLON, ";");
+            return stmt_expr(expression, loc);
+        }
+    }
+
     for (;;) {
         Type* type = base_type;
         Expr* initializer = NULL;
@@ -54906,17 +60112,54 @@ static Stmt* parse_cxx_dependent_local_declaration(void) {
         bool is_auto_pointer = false;
 
         if (is_auto) {
-            if (match(TOK_STAR)) {
-                is_auto_pointer = true;
-            } else if (match(TOK_AMP)) {
-                is_auto_reference = true;
-            } else if (match(TOK_AND)) {
-                is_auto_reference = true;
-                is_auto_rvalue_reference = true;
+            /* The placeholder may be cv-qualified on either side of the
+             * pointer/reference markers: `auto const idx`,
+             * `auto const* p`, `auto* const p`. */
+            for (;;) {
+                if (match(TOK_CONST) || match(TOK_VOLATILE)) {
+                    is_auto_const = true;
+                } else if (match(TOK_STAR)) {
+                    is_auto_pointer = true;
+                } else if (match(TOK_AMP)) {
+                    is_auto_reference = true;
+                } else if (match(TOK_AND)) {
+                    is_auto_reference = true;
+                    is_auto_rvalue_reference = true;
+                } else {
+                    break;
+                }
             }
         }
         name = expect(TOK_IDENT, "local variable name");
         if (!name) return NULL;
+        {
+            /* Array suffixes on a dependent-typed local:
+             * `Thread workers[7];` inside a function template.  If the
+             * brackets are not consumed here, the declaration ends
+             * early and the `[` is reparsed as a lambda introducer.
+             * Bounds apply in reverse so the first bracket is the
+             * outermost dimension. */
+            int bounds[8];
+            int bound_count = 0;
+            while (type && check(TOK_LBRACKET) && bound_count < 8) {
+                int length = -1;
+                advance();
+                if (!check(TOK_RBRACKET)) {
+                    Expr* bound = parse_assignment_expression();
+                    int64_t constant = 0;
+                    if (bound &&
+                        expr_eval_integer_constant(bound, &constant) &&
+                        constant > 0 && constant <= INT_MAX) {
+                        length = (int)constant;
+                    }
+                }
+                expect(TOK_RBRACKET, "]");
+                bounds[bound_count++] = length;
+            }
+            while (bound_count > 0) {
+                type = type_array(type, bounds[--bound_count]);
+            }
+        }
         if (match(TOK_ASSIGN)) {
             if (is_decltype_auto && check(TOK_LBRACE)) {
                 rcc_error(peek()->loc,
@@ -54941,6 +60184,30 @@ static Stmt* parse_cxx_dependent_local_declaration(void) {
                  * Stop before the comma that begins the next declarator. */
                 initializer = parse_assignment_expression();
             }
+        } else if (check(TOK_LPAREN)) {
+            /* Direct initialization of a dependent-typed local:
+             * `ToDuration t1(detail::add_rep(t0.count(), rep(1)));`.
+             * Record the arguments as a parenthesized compound
+             * initializer of the declared type, the same shape the
+             * class-type local declaration path produces. */
+            SourceLoc initializer_loc = peek()->loc;
+            ExprList* arguments = NULL;
+            ExprList** argument_tail = &arguments;
+            advance();
+            if (!check(TOK_RPAREN)) {
+                for (;;) {
+                    Expr* argument = parse_assignment_expression();
+                    ExprList* item = exprlist_new(argument);
+                    *argument_tail = item;
+                    argument_tail = &item->next;
+                    if (!match(TOK_COMMA)) break;
+                }
+            }
+            expect(TOK_RPAREN, ")");
+            initializer = expr_initializer_list(arguments, initializer_loc);
+            initializer->compound_type = type;
+            initializer->type = type;
+            initializer->compound_paren_init = true;
         } else if (is_decltype_auto && check(TOK_LBRACE)) {
             rcc_error(peek()->loc,
                       "decltype(auto) variable requires an expression initializer");
@@ -54993,6 +60260,20 @@ static Stmt* parse_cxx_dependent_local_declaration(void) {
             declaration->var_is_auto_const = is_auto_const;
             rcc_parser_cxx_add_value_binding(declaration->name,
                                              declaration->type);
+            if (!declaration->type && initializer) {
+                /* An `auto` local whose initializer has no parser-known
+                 * type yet (a dependent member call, for example) gets
+                 * no typed binding above.  Still record the declaration
+                 * so dependence checks in template deduction can find
+                 * its initializer. */
+                CxxParserValueBinding* binding =
+                    ast_arena_alloc(sizeof(*binding));
+                binding->name = declaration->name;
+                binding->type = NULL;
+                binding->declaration = declaration;
+                binding->next = active_value_bindings;
+                active_value_bindings = binding;
+            }
             stmtlist_append(&declarations, stmt_decl(declaration, loc));
         }
         if (!match(TOK_COMMA)) break;
@@ -55032,8 +60313,6 @@ Stmt* rcc_parse_cxx_class_local_declaration(Type* base_type,
                                             bool is_thread_local,
                                             SourceLoc loc) {
     Token* name;
-    ExprList* arguments = NULL;
-    Expr* initializer;
     Decl* declaration;
     uint32_t constructor_mask;
     bool has_constructor_template;
@@ -55044,10 +60323,20 @@ Stmt* rcc_parse_cxx_class_local_declaration(Type* base_type,
     bool deferred_template_class_initializer;
     bool is_ctad_placeholder = base_type && base_type->cxx_dependent &&
         base_type->cxx_template && base_type->cxx_template_param_index < 0 &&
-        base_type->cxx_template_arg_count == 0;
+        base_type->cxx_template_arg_count == 0 &&
+        /* A dependent nested type (`iterator_traits<I>::iterator_category`)
+         * also carries its owner template with no arguments of its own;
+         * it is not a deduction placeholder.  The placeholder's tag is
+         * the class template's own name, and the template has parameters
+         * left to deduce. */
+        base_type->tag && base_type->cxx_template->name &&
+        strcmp(base_type->tag, base_type->cxx_template->name) == 0 &&
+        base_type->cxx_template->kind == TMPL_CLASS &&
+        base_type->cxx_template->param_count > 0;
     bool default_initialization = is_ctad_placeholder &&
         check(TOK_IDENT) && check_next(TOK_SEMICOLON);
-    bool brace_form;
+    bool copy_initialization = is_ctad_placeholder &&
+        check(TOK_IDENT) && check_next(TOK_ASSIGN);
 
     constructor_mask = base_type
         ? rcc_parser_cxx_constructor_arity_mask(base_type) : 0u;
@@ -55061,7 +60350,9 @@ Stmt* rcc_parse_cxx_class_local_declaration(Type* base_type,
         !cxx_paren_looks_like_function_parameters();
     deferred_template_class_initializer =
         active_template && active_template->kind == TMPL_FUNCTION &&
-        base_type && base_type->cxx_class && expression_paren_initializer;
+        base_type && (base_type->cxx_class ||
+                      (base_type->cxx_dependent && base_type->cxx_template)) &&
+        expression_paren_initializer;
 
     /* Preserve expression-shaped initialization of a local class while its
      * function-template body is still a pattern.  Its concrete layout and
@@ -55078,15 +60369,19 @@ Stmt* rcc_parse_cxx_class_local_declaration(Type* base_type,
                                 (paren_form && paren_has_arguments)))))) ||
         !check(TOK_IDENT) ||
         (!check_next(TOK_LPAREN) && !check_next(TOK_LBRACE) &&
-         !default_initialization)) {
+         !default_initialization && !copy_initialization)) {
         return NULL;
     }
 
-    if (paren_form && paren_has_arguments && constructor_mask == 0u &&
+    if (paren_form && paren_has_arguments &&
         cxx_paren_looks_like_function_parameters()) {
         /* The common declarator parser must own declarations such as
-         * `Pair make_pair(int first, int second);`; otherwise C++20 aggregate
-         * parenthesized initialization would steal the function signature. */
+         * `Pair make_pair(int first, int second);` and
+         * `weekday make(weekday w);`; otherwise parenthesized
+         * initialization would steal the function signature.  A
+         * parenthesized initializer whose contents look like a parameter
+         * list (a type followed by a declarator) is always a function
+         * declaration, whatever constructors the class provides. */
         return NULL;
     }
 
@@ -55103,72 +60398,242 @@ Stmt* rcc_parse_cxx_class_local_declaration(Type* base_type,
     }
 
     name = advance();
-    brace_form = !default_initialization && check(TOK_LBRACE);
-    if (default_initialization) {
-        initializer = NULL;
-    } else if (brace_form && parser.cur->next &&
-        (parser.cur->next->type == TOK_DOT ||
-         parser.cur->next->type == TOK_LBRACKET)) {
-        /* Use the shared initializer parser for list initialization.  The
-         * direct constructor path used to parse every clause as an
-         * assignment expression, which rejected standard C++20 designated
-         * initializers such as `T value{.field = 1}` before sema could apply
-         * the bounded aggregate checks. */
-        initializer = rcc_parser_parse_initializer();
-        arguments = initializer ? initializer->compound_init : NULL;
-    } else {
-        brace_form = match(TOK_LBRACE);
-        if (!brace_form) advance(); /* `(` */
-        if ((!brace_form && !check(TOK_RPAREN)) ||
-            (brace_form && !check(TOK_RBRACE))) {
-            do {
-                Expr* argument = brace_form && check(TOK_LBRACE)
-                    ? rcc_parser_parse_initializer()
-                    : parse_assignment_expression();
-                exprlist_append(&arguments, argument);
-            } while (match(TOK_COMMA));
+    if (copy_initialization) {
+        /* `box copy = value;`: deduce the specialization from the
+         * initializer.  A value whose type is already a specialization
+         * of the same template determines the arguments directly;
+         * a braced list forwards its elements, and any other expression
+         * is treated as a single constructor argument. */
+        Expr* copy_expr;
+        Type* deduced = NULL;
+        Type* expr_type;
+        advance(); /* `=` */
+        copy_expr = parse_assignment_expression();
+        expr_type = copy_expr ? cxx_parser_expression_type(copy_expr) : NULL;
+        if (expr_type && expr_type->cxx_template &&
+            (expr_type->cxx_template == base_type->cxx_template ||
+             expr_type->cxx_template->primary_template ==
+                 base_type->cxx_template ||
+             (expr_type->cxx_template->primary_template &&
+              base_type->cxx_template->primary_template &&
+              expr_type->cxx_template->primary_template ==
+                  base_type->cxx_template->primary_template))) {
+            deduced = expr_type;
+        } else if (expr_type && expr_type->cxx_class &&
+                   expr_type->cxx_class->template_identity_tmpl) {
+            /* The parser-known type of the initializer may be a fresh
+             * instantiation distinct from the one semantic analysis
+             * uses for the same specialization.  Re-instantiating with
+             * the instance's identity arguments returns the cached
+             * canonical instance type. */
+            CxxClass* instance_class = expr_type->cxx_class;
+            CxxTemplate* identity_tmpl =
+                instance_class->template_identity_tmpl;
+            CxxTemplate* primary = identity_tmpl->primary_template
+                ? identity_tmpl->primary_template : identity_tmpl;
+            CxxTemplate* placeholder_primary =
+                base_type->cxx_template->primary_template
+                    ? base_type->cxx_template->primary_template
+                    : base_type->cxx_template;
+            if (primary == placeholder_primary) {
+                deduced = instantiate_class_template(
+                    identity_tmpl,
+                    instance_class->template_identity_args,
+                    instance_class->template_identity_value_args,
+                    instance_class->template_identity_value_present,
+                    instance_class->template_identity_arg_count, loc);
+                if (!deduced) deduced = expr_type;
+            }
         }
-        expect(brace_form ? TOK_RBRACE : TOK_RPAREN,
-               brace_form ? "}" : ")");
-        initializer = expr_initializer_list(arguments, loc);
-    }
-
-    if (is_ctad_placeholder) {
-        base_type = deduce_class_template_from_constructor(
-            base_type->cxx_template, arguments, loc, brace_form);
-        if (!base_type) {
+        if (!deduced && copy_expr && copy_expr->kind == EXPR_COMPOUND &&
+            copy_expr->compound_init) {
+            deduced = deduce_class_template_from_constructor(
+                base_type->cxx_template, copy_expr->compound_init, loc, true);
+        } else if (!deduced && copy_expr) {
+            ExprList* single = exprlist_new(copy_expr);
+            deduced = deduce_class_template_from_constructor(
+                base_type->cxx_template, single, loc, false);
+        }
+        if (!deduced) {
             expect(TOK_SEMICOLON, ";");
             return stmt_null(loc);
         }
-        if (rcc_parser_cxx_constructor_arity_mask(base_type) == 0u &&
-            !brace_form && !default_initialization &&
-            !rcc_parser_cxx_standard_at_least(20)) {
-            rcc_error(loc,
-                      "aggregate class template argument deduction requires "
-                      "braced initialization before C++20");
-            expect(TOK_SEMICOLON, ";");
-            return stmt_null(loc);
+        base_type = deduced;
+        rcc_parser_validate_cxx_object_type(base_type, loc);
+        expect(TOK_SEMICOLON, ";");
+        declaration = decl_var(name->value.str_val, base_type, copy_expr, loc);
+        declaration->storage = (StorageClass)storage;
+        declaration->var_is_inline = is_inline;
+        declaration->var_is_constexpr = is_constexpr;
+        declaration->var_is_constinit = is_constinit;
+        declaration->var_is_thread_local = is_thread_local;
+        rcc_parser_cxx_add_local_value_binding(declaration);
+        return stmt_decl(declaration, loc);
+    }
+    /* A declaration may carry several declarators (`month January{1},
+     * February{2}, ...;`).  Parse each declarator's initializer in turn
+     * and collect the resulting declarations. */
+    {
+        StmtList* declarations = NULL;
+        bool first_declarator = true;
+        for (;;) {
+            ExprList* declarator_arguments = NULL;
+            Expr* declarator_initializer = NULL;
+            Type* declarator_type = base_type;
+            bool declarator_brace_form = false;
+            bool declarator_default_init =
+                first_declarator && default_initialization;
+            if (declarator_default_init) {
+                declarator_initializer = NULL;
+            } else if (check(TOK_ASSIGN)) {
+                advance(); /* `=` */
+                declarator_initializer = parse_assignment_expression();
+                if (is_ctad_placeholder) {
+                    /* `box b = value` after the first declarator: deduce
+                     * like the single-declarator copy branch above. */
+                    Type* deduced = NULL;
+                    Type* expr_type = declarator_initializer
+                        ? cxx_parser_expression_type(declarator_initializer)
+                        : NULL;
+                    if (expr_type && expr_type->cxx_template &&
+                        (expr_type->cxx_template ==
+                             base_type->cxx_template ||
+                         expr_type->cxx_template->primary_template ==
+                             base_type->cxx_template ||
+                         (expr_type->cxx_template->primary_template &&
+                          base_type->cxx_template->primary_template &&
+                          expr_type->cxx_template->primary_template ==
+                              base_type->cxx_template->primary_template))) {
+                        deduced = expr_type;
+                    } else if (declarator_initializer &&
+                               declarator_initializer->kind == EXPR_COMPOUND &&
+                               declarator_initializer->compound_init) {
+                        deduced = deduce_class_template_from_constructor(
+                            base_type->cxx_template,
+                            declarator_initializer->compound_init, loc, true);
+                    } else if (declarator_initializer) {
+                        ExprList* single =
+                            exprlist_new(declarator_initializer);
+                        deduced = deduce_class_template_from_constructor(
+                            base_type->cxx_template, single, loc, false);
+                    }
+                    if (!deduced) {
+                        expect(TOK_SEMICOLON, ";");
+                        return stmt_null(loc);
+                    }
+                    declarator_type = deduced;
+                }
+            } else if (check(TOK_LBRACE) || check(TOK_LPAREN)) {
+                declarator_brace_form = check(TOK_LBRACE);
+                if (declarator_brace_form && parser.cur->next &&
+                    (parser.cur->next->type == TOK_DOT ||
+                     parser.cur->next->type == TOK_LBRACKET)) {
+                    /* Use the shared initializer parser for list
+                     * initialization.  The direct constructor path used
+                     * to parse every clause as an assignment expression,
+                     * which rejected standard C++20 designated
+                     * initializers such as `T value{.field = 1}` before
+                     * sema could apply the bounded aggregate checks. */
+                    declarator_initializer = rcc_parser_parse_initializer();
+                    declarator_arguments = declarator_initializer
+                        ? declarator_initializer->compound_init : NULL;
+                } else {
+                    declarator_brace_form = match(TOK_LBRACE);
+                    if (!declarator_brace_form) advance(); /* `(` */
+                    if ((!declarator_brace_form && !check(TOK_RPAREN)) ||
+                        (declarator_brace_form && !check(TOK_RBRACE))) {
+                        do {
+                            Expr* argument = declarator_brace_form &&
+                                    check(TOK_LBRACE)
+                                ? rcc_parser_parse_initializer()
+                                : parse_assignment_expression();
+                            if (match(TOK_ELLIPSIS)) {
+                                /* A pack expansion inside the argument
+                                 * list, as in `bound_type bound(
+                                 * forward<Callable>(function),
+                                 * forward<Args>(args)...);`: mark the
+                                 * argument the same way the call-argument
+                                 * and mem-initializer parsers do. */
+                                if (argument) {
+                                    argument->cxx_pack_expansion = true;
+                                    if (argument->kind == EXPR_IDENT &&
+                                        argument->ident_name) {
+                                        argument->cxx_pack_expansion_name =
+                                            argument->ident_name;
+                                    } else {
+                                        argument->cxx_pack_expansion_pattern =
+                                            argument;
+                                    }
+                                }
+                            }
+                            exprlist_append(&declarator_arguments, argument);
+                        } while (match(TOK_COMMA));
+                    }
+                    expect(declarator_brace_form ? TOK_RBRACE : TOK_RPAREN,
+                           declarator_brace_form ? "}" : ")");
+                    declarator_initializer =
+                        expr_initializer_list(declarator_arguments, loc);
+                }
+                if (is_ctad_placeholder) {
+                    declarator_type = deduce_class_template_from_constructor(
+                        base_type->cxx_template, declarator_arguments, loc,
+                        declarator_brace_form);
+                    if (!declarator_type) {
+                        expect(TOK_SEMICOLON, ";");
+                        return stmt_null(loc);
+                    }
+                    if (rcc_parser_cxx_constructor_arity_mask(
+                            declarator_type) == 0u &&
+                        !declarator_brace_form && !declarator_default_init &&
+                        !rcc_parser_cxx_standard_at_least(20)) {
+                        rcc_error(loc,
+                                  "aggregate class template argument "
+                                  "deduction requires braced initialization "
+                                  "before C++20");
+                        expect(TOK_SEMICOLON, ";");
+                        return stmt_null(loc);
+                    }
+                }
+            }
+
+            rcc_parser_validate_cxx_object_type(declarator_type, loc);
+            if (declarator_initializer &&
+                declarator_initializer->kind == EXPR_COMPOUND) {
+                declarator_initializer->compound_type = declarator_type;
+                declarator_initializer->compound_paren_init =
+                    !declarator_brace_form;
+                declarator_initializer->compound_direct_list_init =
+                    declarator_brace_form;
+                rcc_parser_validate_cxx_constructor_initializer(
+                    declarator_type, declarator_initializer);
+            }
+            declaration = decl_var(name->value.str_val, declarator_type,
+                                   declarator_initializer, loc);
+            declaration->storage = (StorageClass)storage;
+            declaration->var_is_inline = is_inline;
+            declaration->var_is_constexpr = is_constexpr;
+            declaration->var_is_constinit = is_constinit;
+            declaration->var_is_thread_local = is_thread_local;
+            rcc_parser_cxx_add_local_value_binding(declaration);
+            stmtlist_append(&declarations, stmt_decl(declaration, loc));
+            first_declarator = false;
+            if (!match(TOK_COMMA)) break;
+            if (!check(TOK_IDENT)) {
+                rcc_error(peek()->loc,
+                          "expected identifier in declaration list");
+                break;
+            }
+            name = advance();
+        }
+        expect(TOK_SEMICOLON, ";");
+        if (!declarations) return stmt_null(loc);
+        if (!declarations->next) return declarations->stmt;
+        {
+            Stmt* result = stmt_block(declarations, loc);
+            result->block_no_scope = true;
+            return result;
         }
     }
-
-    rcc_parser_validate_cxx_object_type(base_type, loc);
-    if (initializer) {
-        initializer->compound_type = base_type;
-        initializer->compound_paren_init = !brace_form;
-        initializer->compound_direct_list_init = brace_form;
-        rcc_parser_validate_cxx_constructor_initializer(base_type,
-                                                       initializer);
-    }
-    expect(TOK_SEMICOLON, ";");
-
-    declaration = decl_var(name->value.str_val, base_type, initializer, loc);
-    declaration->storage = (StorageClass)storage;
-    declaration->var_is_inline = is_inline;
-    declaration->var_is_constexpr = is_constexpr;
-    declaration->var_is_constinit = is_constinit;
-    declaration->var_is_thread_local = is_thread_local;
-    rcc_parser_cxx_add_value_binding(declaration->name, declaration->type);
-    return stmt_decl(declaration, loc);
 }
 
 static bool cxx_identifier_is(const Token* token, const char* spelling) {
@@ -55223,9 +60688,38 @@ static bool cxx_local_class_definition_starts(void) {
         return false;
     }
     cursor = cursor->next;
+    /* Skip alignment specifiers between the class-key and the name:
+     * `struct alignas(8) S { ... };`. */
+    while (cursor && cursor->type == TOK__ALIGNAS) {
+        int paren_depth = 0;
+        cursor = cursor->next;
+        if (!cursor || cursor->type != TOK_LPAREN) return false;
+        for (; cursor; cursor = cursor->next) {
+            if (cursor->type == TOK_LPAREN) {
+                ++paren_depth;
+            } else if (cursor->type == TOK_RPAREN &&
+                       --paren_depth == 0) {
+                cursor = cursor->next;
+                break;
+            }
+        }
+    }
     if (!cursor || cursor->type != TOK_IDENT) return false;
     cursor = cursor->next;
     if (cursor && cursor->type == TOK_FINAL) cursor = cursor->next;
+    /* A class definition continues from its name only with a body, a
+     * base clause, a forward declaration, or an attribute.  Anything
+     * else (an identifier, `*`, `&`, `=`, ...) means the elaborated
+     * specifier names the type of a variable declaration such as
+     * `struct S s = {};`, whose initializer brace the scan below
+     * would otherwise mistake for the class body. */
+    if (!cursor || (cursor->type != TOK_LBRACE &&
+                    cursor->type != TOK_COLON &&
+                    cursor->type != TOK_SEMICOLON &&
+                    cursor->type != TOK_LBRACKET &&
+                    cursor->type != TOK___ATTRIBUTE__)) {
+        return false;
+    }
     while (cursor && cursor->type != TOK_LBRACE &&
            cursor->type != TOK_SEMICOLON) {
         cursor = cursor->next;
@@ -55236,8 +60730,18 @@ static bool cxx_local_class_definition_starts(void) {
             ++brace_depth;
         } else if (body->type == TOK_RBRACE && --brace_depth == 0) {
             body = body->next;
+            /* After the body, the statement may end (`;`), close the
+             * enclosing block (`}`), or continue with declarators of
+             * the new type: `struct guard { ... } g{data};` — those
+             * start with a name, `*`, or `&`.  The elaborated-type
+             * variable case (`struct S s = {};`) is already excluded
+             * above because no body follows that name. */
             return body && (body->type == TOK_SEMICOLON ||
-                            body->type == TOK_RBRACE);
+                            body->type == TOK_RBRACE ||
+                            body->type == TOK_IDENT ||
+                            body->type == TOK_STAR ||
+                            body->type == TOK_AMP ||
+                            body->type == TOK_AND);
         }
     }
     return false;
@@ -55245,6 +60749,34 @@ static bool cxx_local_class_definition_starts(void) {
 
 static Stmt* parse_cxx_local_class_definition(void) {
     SourceLoc loc = peek()->loc;
+    /* Declarators of the new type follow the class body directly, with
+     * no intervening semicolon: `struct S { ... } value;`.  The class
+     * parser consumes a terminating `;` itself, so whether declarators
+     * follow must be decided from the token stream BEFORE parsing:
+     * scan to the closing brace of the class body and inspect the
+     * token right after it.  Without this, a plain definition
+     * `struct S { ... };` followed by an unrelated declaration
+     * `S value;` would swallow `S` as a declarator name. */
+    bool declarators_follow = false;
+    {
+        Token* cursor = parser.cur;
+        int brace_depth = 0;
+        while (cursor && cursor->type != TOK_LBRACE) {
+            cursor = cursor->next;
+        }
+        for (; cursor; cursor = cursor->next) {
+            if (cursor->type == TOK_LBRACE) {
+                ++brace_depth;
+            } else if (cursor->type == TOK_RBRACE &&
+                       --brace_depth == 0) {
+                cursor = cursor->next;
+                break;
+            }
+        }
+        declarators_follow = cursor &&
+            (cursor->type == TOK_IDENT || cursor->type == TOK_STAR ||
+             cursor->type == TOK_AMP || cursor->type == TOK_AND);
+    }
     bool is_union = match(TOK_UNION);
     bool is_struct = !is_union && match(TOK_STRUCT);
     Token* name;
@@ -55253,6 +60785,13 @@ static Stmt* parse_cxx_local_class_definition(void) {
     CxxTemplate* enclosing_template = active_template;
     CxxTemplate* local_template = NULL;
     if (!is_struct && !is_union) expect(TOK_CLASS, "class");
+    int local_class_alignment = 0;
+    while (check(TOK__ALIGNAS)) {
+        int alignment = rcc_parser_parse_explicit_alignment();
+        if (alignment > local_class_alignment) {
+            local_class_alignment = alignment;
+        }
+    }
     name = expect(TOK_IDENT, "local class name");
     if (!name) {
         return stmt_null(loc);
@@ -55288,6 +60827,10 @@ static Stmt* parse_cxx_local_class_definition(void) {
     local_class = parse_cxx_class_named(
         loc, is_struct || is_union, is_union,
         name->value.str_val, local_identity);
+    if (local_class_alignment > 0) {
+        cxx_class_apply_explicit_alignment(
+            local_class, local_class_alignment, loc);
+    }
     active_template = enclosing_template;
 
     /* A local class in a template is a distinct class in every enclosing
@@ -55310,7 +60853,352 @@ static Stmt* parse_cxx_local_class_definition(void) {
             enclosing_template->local_class_count].templ = local_template;
         ++enclosing_template->local_class_count;
     }
+    /* A local class definition may be followed by declarators of the
+     * new type in the same statement: `struct guard { ... } g{data};`
+     * (thread.h's cleanup_guard).  Declare them as ordinary locals. */
+    if (local_class && declarators_follow) {
+        StmtList* declarations = NULL;
+        for (;;) {
+            const char* declarator_name = NULL;
+            Type* declarator_type = rcc_parser_parse_cxx_declarator(
+                local_class->type, &declarator_name, NULL);
+            Expr* initializer = NULL;
+            if (match(TOK_ASSIGN) || check(TOK_LBRACE) ||
+                check(TOK_LPAREN)) {
+                initializer = rcc_parser_parse_initializer();
+            }
+            if (initializer && initializer->kind == EXPR_COMPOUND &&
+                !initializer->compound_type) {
+                initializer->compound_type = declarator_type;
+            }
+            if (declarator_name) {
+                Decl* declaration = decl_var(declarator_name,
+                                             declarator_type,
+                                             initializer, loc);
+                rcc_parser_cxx_add_local_value_binding(declaration);
+                stmtlist_append(&declarations,
+                                stmt_decl(declaration, loc));
+            }
+            if (!match(TOK_COMMA)) break;
+        }
+        expect(TOK_SEMICOLON, ";");
+        if (!declarations) return stmt_null(loc);
+        if (!declarations->next) return declarations->stmt;
+        {
+            Stmt* result = stmt_block(declarations, loc);
+            result->block_no_scope = true;
+            return result;
+        }
+    }
     return stmt_null(loc);
+}
+
+/* A statement that begins `qualifier::member(` where the qualifier
+ * names a class (directly, through an alias, or as a class template
+ * pattern) and the member is a member function or data member — not a
+ * nested type — is an expression statement (a static member call),
+ * never a declaration. */
+static bool cxx_functional_cast_member_statement_starts(void) {
+    Token* token = parser.cur;
+    const char* first_name;
+    char* qualified = NULL;
+    size_t capacity = 0u;
+    size_t length = 0u;
+    bool is_type = false;
+
+    if (!token || token->type != TOK_IDENT) return false;
+    first_name = token->value.str_val;
+    /* Collect a qualified name of plain identifier segments. */
+    for (;;) {
+        cxx_qualified_name_append(&qualified, &capacity, &length,
+                                  token->value.str_val);
+        if (token->next && token->next->type == TOK_SCOPE &&
+            token->next->next && token->next->next->type == TOK_IDENT) {
+            cxx_qualified_name_append(&qualified, &capacity, &length, "::");
+            token = token->next->next;
+            continue;
+        }
+        break;
+    }
+    token = token->next;
+    /* Optional template-id arguments on the final segment. */
+    if (token && token->type == TOK_LT) {
+        int depth = 0;
+        for (; token; token = token->next) {
+            if (token->type == TOK_LT) {
+                ++depth;
+            } else if (token->type == TOK_GT) {
+                if (--depth == 0) {
+                    token = token->next;
+                    break;
+                }
+            } else if (token->type == TOK_RSHIFT) {
+                depth -= 2;
+                if (depth <= 0) {
+                    token = token->next;
+                    break;
+                }
+            }
+        }
+        if (depth > 0) {
+            rcc_free(qualified);
+            return false;
+        }
+    }
+    if (!token || token->type != TOK_LPAREN) {
+        rcc_free(qualified);
+        return false;
+    }
+    /* The leading name must denote a type, not a value. */
+    {
+        const char* final_name = strrchr(qualified, ':');
+        final_name = final_name ? final_name + 1 : qualified;
+        is_type = find_class(qualified) != NULL ||
+            find_class(final_name) != NULL ||
+            rcc_parser_lookup_type(qualified) != NULL ||
+            rcc_parser_lookup_type(final_name) != NULL ||
+            find_class_template(qualified) != NULL ||
+            find_class_template(final_name) != NULL ||
+            find_alias_template(final_name) != NULL ||
+            is_active_template_type(first_name);
+        if (!is_type) {
+            for (CxxClass* cls = active_class; cls;
+                 cls = cls->enclosing_class) {
+                if (cls->name && strcmp(cls->name, final_name) == 0) {
+                    is_type = true;
+                    break;
+                }
+            }
+        }
+    }
+    rcc_free(qualified);
+    if (!is_type) return false;
+    /* Walk the balanced argument list; a member access directly after
+     * the closing parenthesis cannot continue a declaration. */
+    {
+        int depth = 0;
+        for (; token; token = token->next) {
+            if (token->type == TOK_LPAREN) {
+                ++depth;
+            } else if (token->type == TOK_RPAREN) {
+                if (--depth == 0) {
+                    token = token->next;
+                    break;
+                }
+            }
+        }
+        if (depth != 0) return false;
+    }
+    return token && (token->type == TOK_DOT || token->type == TOK_ARROW);
+}
+
+/* Decide whether `member_name`, named after a class template
+ * specialization, is a value member (static function or data) rather
+ * than a nested type.  The member may be declared by an explicit or
+ * partial specialization rather than by the primary pattern —
+ * `__atomic_ops<8>::exchange` names a static member of the
+ * specialization while the primary is only declared.  Type evidence
+ * on the pattern or on any specialization defeats the value reading. */
+static bool cxx_specialization_member_is_value(
+    CxxTemplate* owner_template, CxxClass* owner_class,
+    const char* member_name) {
+    bool member_is_type;
+    bool member_is_value;
+    if (!owner_class || !member_name) return false;
+    member_is_type =
+        cxx_class_find_nested_template(owner_class, member_name) != NULL ||
+        cxx_class_find_type_alias(owner_class, member_name) != NULL;
+    member_is_value =
+        cxx_class_has_value_member(owner_class, member_name, 0u);
+    if (!member_is_value && !member_is_type) {
+        /* A member function is registered with its class only after
+         * its body has been parsed, so a recursive qualified call
+         * (`tuple_assign_impl<I + 1, N>::assign(...)` inside assign's
+         * own body) does not find it in the member list yet.  The
+         * member being defined is a value member of the class on the
+         * active chain whose name is the current function name. */
+        const char* current_function =
+            rcc_parser_current_function_name();
+        if (current_function &&
+            strcmp(current_function, member_name) == 0) {
+            for (CxxClass* scope = active_class; scope;
+                 scope = scope->enclosing_class) {
+                if (scope == owner_class) {
+                    member_is_value = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (owner_template) {
+        for (int index = 0; index < owner_template->specialization_count;
+             ++index) {
+            CxxTemplate* specialization =
+                owner_template->specializations[index];
+            CxxClass* specialization_class =
+                specialization ? specialization->templated_class : NULL;
+            if (!specialization_class) continue;
+            if (cxx_class_find_nested_template(specialization_class,
+                                               member_name) ||
+                cxx_class_find_type_alias(specialization_class,
+                                          member_name)) {
+                member_is_type = true;
+            }
+            if (cxx_class_has_value_member(specialization_class,
+                                           member_name, 0u)) {
+                member_is_value = true;
+            }
+        }
+    }
+    return !member_is_type && member_is_value;
+}
+
+/* Statement probe for `ns::template_id<...>::member(args);` — a
+ * qualified static member call whose owner is spelled as a class
+ * template specialization (the plain-name probe above cannot walk
+ * the `<...>` segment).  Pure token walk plus registry lookups; the
+ * parser position is never moved. */
+static bool cxx_template_id_value_member_call_starts(void) {
+    Token* scan = parser.cur;
+    const char* owner_name = NULL;
+    const char* member_name = NULL;
+    bool saw_template_id = false;
+
+    if (scan && scan->type == TOK_SCOPE) scan = scan->next;
+    for (;;) {
+        Token* segment;
+        bool has_arguments = false;
+        if (scan && scan->type == TOK_TEMPLATE) scan = scan->next;
+        if (!scan || scan->type != TOK_IDENT) return false;
+        segment = scan;
+        scan = scan->next;
+        if (scan && scan->type == TOK_LT) {
+            int depth = 0;
+            has_arguments = true;
+            saw_template_id = true;
+            for (; scan; scan = scan->next) {
+                if (scan->type == TOK_LT) {
+                    ++depth;
+                } else if (scan->type == TOK_GT) {
+                    if (--depth == 0) {
+                        scan = scan->next;
+                        break;
+                    }
+                } else if (scan->type == TOK_RSHIFT) {
+                    depth -= 2;
+                    if (depth <= 0) {
+                        scan = scan->next;
+                        break;
+                    }
+                }
+            }
+            if (depth > 0) return false;
+        }
+        if (scan && scan->type == TOK_SCOPE) {
+            owner_name = owner_name
+                ? cxx_join_qualified_name(owner_name,
+                                          segment->value.str_val)
+                : segment->value.str_val;
+            scan = scan->next;
+            continue;
+        }
+        /* The final segment is the member. Its own explicit template
+         * arguments (`Owner<...>::template member<Args>(...)`) were
+         * already consumed by the segment walk above, which set
+         * has_arguments; that is fine here — what matters is that a
+         * call follows. */
+        (void)has_arguments;
+        member_name = segment->value.str_val;
+        if (!scan || scan->type != TOK_LPAREN) return false;
+        break;
+    }
+    if (!saw_template_id || !owner_name || !member_name) return false;
+    {
+        CxxTemplate* owner_template = find_class_template(owner_name);
+        CxxClass* owner_class =
+            cxx_template_owner_class(owner_template, owner_name);
+        return cxx_specialization_member_is_value(
+            owner_template, owner_class, member_name);
+    }
+}
+
+static bool cxx_qualified_value_member_call_starts(void) {
+    Token* saved_cur = parser.cur;
+    Token* saved_prev = parser.prev;
+    const char* qualified;
+    const char* separator;
+    char* qualifier;
+    const char* member_name;
+    CxxClass* owner_class = NULL;
+    Type* owner_type;
+    bool result = false;
+
+    if (!check(TOK_IDENT) && !check(TOK_SCOPE)) return false;
+    {
+        /* parse_qualified_name diagnoses a non-identifier segment, so
+         * first confirm by token walk that every segment is a plain
+         * identifier (`::operator delete(p);` and friends must not be
+         * probed here). */
+        Token* scan = parser.cur;
+        if (scan && scan->type == TOK_SCOPE) scan = scan->next;
+        if (!scan || scan->type != TOK_IDENT) return false;
+        scan = scan->next;
+        while (scan && scan->type == TOK_SCOPE) {
+            if (!scan->next || scan->next->type != TOK_IDENT) return false;
+            scan = scan->next->next;
+        }
+    }
+    qualified = parse_qualified_name();
+    if (!qualified || !check(TOK_LPAREN)) goto done;
+    separator = strrchr(qualified, ':');
+    if (!separator || separator <= qualified || separator[-1] != ':') {
+        goto done;
+    }
+    qualifier = cxx_copy_name_span(qualified,
+                                   (size_t)(separator - qualified - 1));
+    if (qualifier[0] == ':' && qualifier[1] == ':') qualifier += 2;
+    member_name = separator + 1;
+    owner_type = rcc_parser_lookup_type(qualifier);
+    if (owner_type) {
+        owner_class = owner_type->cxx_class;
+        if (!owner_class && owner_type->cxx_template &&
+            owner_type->cxx_template->kind == TMPL_CLASS) {
+            owner_class = owner_type->cxx_template->templated_class;
+        }
+    }
+    if (!owner_class) owner_class = find_class(qualifier);
+    if (!owner_class) {
+        CxxTemplate* owner_template = find_class_template(qualifier);
+        if (owner_template) owner_class = owner_template->templated_class;
+    }
+    if (owner_class &&
+        !cxx_class_find_nested_template(owner_class, member_name) &&
+        !cxx_class_find_type_alias(owner_class, member_name) &&
+        cxx_class_has_value_member(owner_class, member_name, 0u)) {
+        result = true;
+    }
+    if (!result) {
+        /* A qualifier naming a type template parameter denotes a
+         * dependent type: `Traits::copy(...)` at statement level is a
+         * qualified call, never a declaration. */
+        for (CxxTemplate* tmpl = active_template; tmpl && !result;
+             tmpl = tmpl->enclosing_template) {
+            for (int index = 0; index < tmpl->param_count; ++index) {
+                TemplateParam* parameter = &tmpl->params[index];
+                if ((parameter->kind == TPARAM_TYPE ||
+                     parameter->kind == TPARAM_TEMPLATE) &&
+                    parameter->name &&
+                    strcmp(parameter->name, qualifier) == 0) {
+                    result = true;
+                    break;
+                }
+            }
+        }
+    }
+done:
+    parser.cur = saved_cur;
+    parser.prev = saved_prev;
+    return result;
 }
 
 static Stmt* parse_cxx_statement(void) {
@@ -55445,6 +61333,30 @@ static Stmt* parse_cxx_statement(void) {
                                                : parse_cxx_expression();
         expect(TOK_SEMICOLON, ";");
         return stmt_throw(expression, loc);
+    }
+
+    if (cxx_qualified_value_member_call_starts() ||
+        cxx_template_id_value_member_call_starts()) {
+        /* `traits_alias::construct(a, p);` — a qualified static member
+         * call used as a statement.  The qualifier is a known type name,
+         * so the declaration fallback would misread it as a declaration
+         * type and fail on the member name. */
+        SourceLoc loc = peek()->loc;
+        Expr* expression = parse_cxx_expression();
+        expect(TOK_SEMICOLON, ";");
+        return stmt_expr(expression, loc);
+    }
+
+    if (cxx_functional_cast_member_statement_starts()) {
+        /* `exception_ptr(other).swap(*this);` — a member access on a
+         * functional-cast temporary.  A declaration cannot continue
+         * with `.` or `->` after the cast's closing parenthesis, so
+         * this is unambiguously an expression statement even though it
+         * starts with a type name. */
+        SourceLoc loc = peek()->loc;
+        Expr* expression = parse_cxx_expression();
+        expect(TOK_SEMICOLON, ";");
+        return stmt_expr(expression, loc);
     }
 
     /* Fall back to C statement parsing */
@@ -55588,6 +61500,14 @@ static void parse_cxx_language_linkage(AST* ast, CxxNamespace* ns) {
                         ast, stmt_decl(declaration, declaration->loc),
                         c_language_linkage, ns);
                 }
+            } else if (check(TOK_EXTERN) && parser.cur->next &&
+                       parser.cur->next->type == TOK_STRING_LIT) {
+                /* A nested linkage specification: a C header included
+                 * from within a linkage block commonly opens its own
+                 * `extern "C" {` there.  Without this branch the tokens
+                 * fall to the statement parser, which treats `extern`
+                 * as a storage class and fails on the string. */
+                parse_cxx_language_linkage(ast, ns);
             } else {
                 add_cxx_declaration(ast, parse_cxx_statement(),
                                     c_language_linkage, ns);
@@ -55819,6 +61739,23 @@ AST* rcc_parse_cxx(TokenList* tokens) {
                 abbreviated->is_noexcept = is_noexcept;
                 cxx_namespace_add_template(g_global_namespace, abbreviated);
             }
+        } else if (cxx_namespace_conversion_definition_starts()) {
+            bool is_inline = false;
+            bool is_constexpr = false;
+            bool is_consteval = false;
+            for (;;) {
+                cxx_template_lookahead_skip_attributes();
+                if (match(TOK_INLINE)) is_inline = true;
+                else if (match(TOK_CONSTEXPR)) is_constexpr = true;
+                else if (match(TOK_CONSTEVAL)) {
+                    is_constexpr = true;
+                    is_consteval = true;
+                } else {
+                    break;
+                }
+            }
+            (void)rcc_parse_cxx_qualified_conversion_definition(
+                is_inline, is_constexpr, is_consteval, loc);
         } else if ((check(TOK_CONSTEXPR) || check(TOK_CONSTEVAL)) &&
                    !cxx_constexpr_starts_function()) {
             Stmt* statement = parse_cxx_statement();
@@ -55840,8 +61777,9 @@ AST* rcc_parse_cxx(TokenList* tokens) {
                 add_namespace_declaration(ast, g_global_namespace,
                                           declaration);
             }
-        } else if (check(TOK_CONSTEXPR) || check(TOK_CONSTEVAL) ||
-                   cxx_inline_starts_function()) {
+        } else if ((check(TOK_CONSTEXPR) || check(TOK_CONSTEVAL) ||
+                    cxx_inline_starts_function()) &&
+                   !cxx_out_of_class_member_template_definition_starts()) {
             bool is_constexpr = false;
             bool is_noexcept = false;
             bool is_consteval = false;
