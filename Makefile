@@ -1014,6 +1014,7 @@ CXX_NESTED_STRUCTURAL_UNION_ARRAY_MEMBER_PACK_SYMBOLS = \
 .PHONY: test-cxx-conversion-distinct-user-sequences
 .PHONY: test-cxx-conversion-indirect-using
 .PHONY: test-cxx-deferred-class-template-member-bodies
+.PHONY: test-cxx-qualified-member-template-call test-cxx-capturing-lambda-value test-cxx-functor-forwarding-call test-cxx-converting-ctor-reference test-cxx-duration-converting-ctor test-cxx-member-alias-chain test-cxx-atomic-enable-if-variants test-cxx-explicit-spec-noexcept
 .PHONY: test-verified-i686-floating-comparisons test-verified-i686-floating-operations
 .PHONY: test-verified-switch-nested
 .PHONY: test-verified-cxx-explicit-throwing-destructor
@@ -1623,7 +1624,15 @@ CXX_REGRESSION_TARGETS = \
 	test-cxx-dynamic-cast-runtime \
 	test-cxx-dynamic-cast-reference \
 	test-cxx-bitfields \
-	test-cxx-global-constructor
+	test-cxx-global-constructor \
+	test-cxx-qualified-member-template-call \
+	test-cxx-capturing-lambda-value \
+	test-cxx-functor-forwarding-call \
+	test-cxx-converting-ctor-reference \
+	test-cxx-duration-converting-ctor \
+	test-cxx-member-alias-chain \
+	test-cxx-atomic-enable-if-variants \
+	test-cxx-explicit-spec-noexcept
 
 define CXX_FRONTEND_ONLY_TEST
 $(call MKDIR_P,$(TEST_OUT)/$(1))
@@ -21595,6 +21604,38 @@ test-cxx-dependent-pack-through-alias: $(RCXX_TARGET)
 
 test-cxx-noexcept-function-decay: $(RCXX_TARGET)
 	$(call CXX_FRONTEND_ONLY_TEST,cxx-noexcept-function-decay,cxx_noexcept_function_decay.cpp)
+
+test-cxx-qualified-member-template-call: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-qualified-member-template-call,cxx_qualified_member_template_call.cpp)
+
+test-cxx-capturing-lambda-value: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-capturing-lambda-value,cxx_capturing_lambda_value.cpp)
+
+test-cxx-functor-forwarding-call: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-functor-forwarding-call,cxx_functor_forwarding_call.cpp)
+
+# Syntax-only: codegen for a preselected construction node with a
+# non-template constructor segfaults in codegen64 (pre-existing; the
+# constructor-template case in test-cxx-duration-converting-ctor
+# compiles end to end).
+test-cxx-converting-ctor-reference: $(RCXX_TARGET)
+	$(call MKDIR_P,$(TEST_OUT)/cxx-converting-ctor-reference)
+	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -fsyntax-only tests/cxx_converting_ctor_reference.cpp
+	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -fsyntax-only tests/cxx_converting_ctor_reference.cpp
+	$(CXX) -std=c++20 -fsyntax-only tests/cxx_converting_ctor_reference.cpp
+	@echo "C++ frontend regression completed: cxx_converting_ctor_reference.cpp"
+
+test-cxx-duration-converting-ctor: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-duration-converting-ctor,cxx_duration_converting_ctor.cpp)
+
+test-cxx-member-alias-chain: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-member-alias-chain,cxx_member_alias_chain.cpp)
+
+test-cxx-atomic-enable-if-variants: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-atomic-enable-if-variants,cxx_atomic_enable_if_variants.cpp)
+
+test-cxx-explicit-spec-noexcept: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-explicit-spec-noexcept,cxx_explicit_spec_noexcept.cpp)
 
 test-cxx-recursive-class-partial-specialization: $(RCXX_TARGET)
 	$(call CXX_FRONTEND_ONLY_TEST,cxx-recursive-class-partial-specialization,cxx_recursive_class_partial_specialization.cpp)
