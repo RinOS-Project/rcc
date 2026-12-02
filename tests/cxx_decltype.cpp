@@ -24,8 +24,8 @@ extern "C" int probe_decltype(void) {
     dereferenced += 1;
     member += 2;
     return value == 42 && copy == 43 && member == 11 && dereferenced == 42 &&
-                   arithmetic == 42 && !comparison && conditional == 41 &&
-                   pair.right == 11 && returned == 42 && grouped_return == 42
+                   arithmetic == 42 && !comparison && conditional == 42 &&
+                   pair.right == 9 && returned == 42 && grouped_return == 42
                ? 0
                : 1;
 }

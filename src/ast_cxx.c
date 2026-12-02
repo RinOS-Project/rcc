@@ -10952,6 +10952,27 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                 value_present);
             return template_apply_pattern_qualifiers(type, replacement);
         }
+        /* A data member named through a dependent object (decltype(v.m)
+         * with v owner-bound) is a field of the substituted class. */
+        if (!nested_path_resolved && owner && owner->cxx_class) {
+            for (TypeParam* data_field = owner->cxx_class->fields;
+                 data_field; data_field = data_field->next) {
+                if (data_field->name && data_field->type &&
+                    strcmp(data_field->name,
+                           type->cxx_dependent_member_name) == 0) {
+                    return data_field->type;
+                }
+            }
+            for (struct CxxMember* data_member = owner->cxx_class->members;
+                 data_member; data_member = data_member->next) {
+                if (data_member->decl && data_member->decl->name &&
+                    data_member->decl->type &&
+                    strcmp(data_member->decl->name,
+                           type->cxx_dependent_member_name) == 0) {
+                    return data_member->decl->type;
+                }
+            }
+        }
         if (owner && !owner->cxx_dependent &&
             owner->kind != TYPE_STRUCT && owner->kind != TYPE_UNION) {
             /* A nested type name whose substituted owner is a
@@ -11138,6 +11159,27 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                 tmpl, nested_type, args, arg_count, value_args,
                 value_present);
             return template_apply_pattern_qualifiers(type, replacement);
+        }
+        /* A data member named through a dependent object (decltype(v.m)
+         * with v owner-bound) is a field of the substituted class. */
+        if (!nested_path_resolved && owner && owner->cxx_class) {
+            for (TypeParam* data_field = owner->cxx_class->fields;
+                 data_field; data_field = data_field->next) {
+                if (data_field->name && data_field->type &&
+                    strcmp(data_field->name,
+                           type->cxx_dependent_member_name) == 0) {
+                    return data_field->type;
+                }
+            }
+            for (struct CxxMember* data_member = owner->cxx_class->members;
+                 data_member; data_member = data_member->next) {
+                if (data_member->decl && data_member->decl->name &&
+                    data_member->decl->type &&
+                    strcmp(data_member->decl->name,
+                           type->cxx_dependent_member_name) == 0) {
+                    return data_member->decl->type;
+                }
+            }
         }
         if (!owner->cxx_dependent &&
             owner->kind != TYPE_STRUCT && owner->kind != TYPE_UNION) {

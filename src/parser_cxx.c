@@ -26690,6 +26690,28 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                 access_context, &nested_type,
                 &inherited_alias_ambiguous,
                 &inherited_alias_accessible);
+        /* A data member named through a dependent object (decltype(v.member)
+         * where v's class is owner-bound) is a field of the substituted
+         * class, not a nested type. */
+        if (!nested_path_resolved && owner->cxx_class) {
+            for (TypeParam* data_field = owner->cxx_class->fields;
+                 data_field; data_field = data_field->next) {
+                if (data_field->name && data_field->type &&
+                    strcmp(data_field->name,
+                           type->cxx_dependent_member_name) == 0) {
+                    return data_field->type;
+                }
+            }
+            for (struct CxxMember* data_member = owner->cxx_class->members;
+                 data_member; data_member = data_member->next) {
+                if (data_member->decl && data_member->decl->name &&
+                    data_member->decl->type &&
+                    strcmp(data_member->decl->name,
+                           type->cxx_dependent_member_name) == 0) {
+                    return data_member->decl->type;
+                }
+            }
+        }
         if (nested_path_resolved && nested_type) {
             return substitute_template_type(
                 tmpl, nested_type, arguments, argument_count,
@@ -56467,6 +56489,20 @@ static Type* cxx_decltype_member_type(Type* object_type,
             }
         }
     }
+    if (object_type->cxx_dependent &&
+        object_type->cxx_dependent_class_template_owner && active_template) {
+        /* An owner-bound class-template specialization names the member
+         * of its substituted class: defer as a dependent member of the
+         * object, resolved against the owner's instance at substitution. */
+        Type* deferred = ast_arena_alloc(sizeof(*deferred));
+        *deferred = *object_type;
+        deferred->cxx_class = NULL;
+        deferred->cxx_dependent = true;
+        deferred->cxx_dependent_member_name = member_name;
+        deferred->cxx_template_param_index = -1;
+        deferred->cxx_template_param_context = active_template;
+        return deferred;
+    }
     {
         Type* pattern_type = cxx_pattern_member_type(object_type,
                                                       member_name);
@@ -56640,7 +56676,7 @@ static Type* parse_cxx_decltype_type_legacy(SourceLoc loc) {
                     result = cxx_decltype_member_type(result, member_name, loc);
                     if (!result) valid = false;
                     expression_is_lvalue = result != NULL;
-                    needs_lvalue_reference = expression_is_lvalue;
+                    needs_lvalue_reference = false;
                 }
             }
         }
@@ -56730,11 +56766,13 @@ static Type* cxx_decltype_apply_expression_category(Expr* expression,
                                                     bool parenthesized) {
     bool is_lvalue = cxx_decltype_expression_is_lvalue(expression);
     if (!result) return NULL;
+    /* An unparenthesized class member access (decltype(e.m)) names the
+     * member's declared type; only parentheses or an index/dereference
+     * expression make it an lvalue reference. */
     if ((parenthesized || (expression &&
-         (expression->kind == EXPR_MEMBER ||
-          expression->kind == EXPR_PTR_MEMBER ||
-          expression->kind == EXPR_INDEX ||
-          expression->kind == EXPR_DEREF))) && is_lvalue) {
+         (expression->kind == EXPR_INDEX ||
+          expression->kind == EXPR_DEREF ||
+          expression->kind == EXPR_COND))) && is_lvalue) {
         return type_reference(result, false);
     }
     return result;
@@ -56988,6 +57026,21 @@ static Type* parse_cxx_decltype_type(SourceLoc loc) {
     result = cxx_decltype_apply_expression_category(
         expression, result, extra_parentheses);
     if (!result) return type_int;
+    /* decltype(v.member) on a dependent object whose member is declared as
+     * one of this template's parameters (S<T>::payload of type T): the
+     * placeholder already names the declared type and substitutes directly;
+     * re-evaluating the operand later would need v's local type, which is
+     * not in scope then. */
+    if (active_template && expression &&
+        (expression->kind == EXPR_MEMBER ||
+         expression->kind == EXPR_PTR_MEMBER) &&
+        !extra_parentheses && !result->is_reference &&
+        ((result->cxx_template_param_index >= 0 &&
+          result->cxx_template_param_context == active_template) ||
+         (result->cxx_dependent_member_name &&
+          result->cxx_dependent_class_template_owner))) {
+        return result;
+    }
     if (active_template &&
         (cxx_expression_is_dependent(expression, active_template) ||
          cxx_decltype_operand_has_dependent_type(expression))) {
