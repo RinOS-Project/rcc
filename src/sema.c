@@ -28763,7 +28763,51 @@ static bool sema_rewrite_cxx_binary_operator(Expr* expression, Type* left_type) 
         function_expression = sema_cxx_selected_operator_function(
             name, function->decl, expression->loc);
     } else {
-        function_expression = expr_ident(name, expression->loc);
+        /* A materialized template instance is invisible to the ordinary
+         * lookup and ADL that call analysis performs on a bare
+         * identifier, so when the overload set contains exactly one
+         * viable template instance, bind the call to it directly (the
+         * multi-declaration analogue of the single-declaration case
+         * above).  Non-template candidates remain reachable through
+         * the bare identifier, and a set with several viable instances
+         * keeps the existing re-resolution behaviour. */
+        Decl* viable_instance = NULL;
+        int viable_instance_count = 0;
+        for (Decl* candidate = function ? function->decl : NULL;
+             candidate; candidate = candidate->func_overload_next) {
+            TypeParam* parameter;
+            ExprList* argument = arguments;
+            bool viable = true;
+            if (!candidate->func_is_template_instance ||
+                candidate->kind != DECL_FUNC || !candidate->type ||
+                candidate->type->kind != TYPE_FUNC ||
+                candidate->func_cxx_constraint_unsatisfied ||
+                candidate->func_this_param ||
+                candidate->func_method_owner) {
+                continue;
+            }
+            parameter = candidate->type->params;
+            while (argument && parameter) {
+                TypeMethod* conversion_method = NULL;
+                if (cxx_conversion_rank_detail(
+                        argument->expr, parameter->type,
+                        &conversion_method) < 0) {
+                    viable = false;
+                    break;
+                }
+                argument = argument->next;
+                parameter = parameter->next;
+            }
+            if (!viable || argument || parameter) continue;
+            viable_instance = candidate;
+            ++viable_instance_count;
+        }
+        if (viable_instance_count == 1) {
+            function_expression = sema_cxx_selected_operator_function(
+                name, viable_instance, expression->loc);
+        } else {
+            function_expression = expr_ident(name, expression->loc);
+        }
     }
     call = expr_call(function_expression, arguments, expression->loc);
     *expression = *call;
