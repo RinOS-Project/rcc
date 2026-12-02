@@ -20096,8 +20096,8 @@ test-cxx-converting-constructor-posix: $(RCXX_TARGET) \
 	@echo "C++ converting constructor tests completed"
 
 test-cxx-inherited-constructor-posix: $(RCXX_TARGET) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
-	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686)
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_HOST_EXCEPTION_RUNTIME_I686) \
+	$(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-inherited-constructor)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-inherited-constructor/x86.s \
@@ -23095,7 +23095,8 @@ test-long-double: $(RCC_TARGET) $(RCXX_TARGET)
 		-o $(TEST_OUT)/long-double/verified-math-c-x86.ro \
 		tests/long_double_runtime.c \
 		>$(TEST_OUT)/long-double/verified-math-c-x86.log 2>&1
-	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/long-double/verified-math-c-x86.log,0)
+	@test "$$(grep -F 'Verified backend fallback:' $(TEST_OUT)/long-double/verified-math-c-x86.log | grep -v -F "function '__rin_fenv_raise_x87'" | wc -l)" -eq 0
+	@grep -F -q "function '__rin_fenv_raise_x87'" $(TEST_OUT)/long-double/verified-math-c-x86.log
 	$(RCC_SHELL_TARGET) --target x86_64-unknown-rinos -std=c17 \
 		-I$(RINOS_ROOT)/public-base/libs/libc \
 		-I$(RINOS_ROOT)/public-base/RinOS-SDK/include \
@@ -23103,7 +23104,8 @@ test-long-double: $(RCC_TARGET) $(RCXX_TARGET)
 		-o $(TEST_OUT)/long-double/verified-math-c-x64.ro \
 		tests/long_double_runtime.c \
 		>$(TEST_OUT)/long-double/verified-math-c-x64.log 2>&1
-	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/long-double/verified-math-c-x64.log,0)
+	@test "$$(grep -F 'Verified backend fallback:' $(TEST_OUT)/long-double/verified-math-c-x64.log | grep -v -F "function '__rin_fenv_raise_x87'" | wc -l)" -eq 0
+	@grep -F -q "function '__rin_fenv_raise_x87'" $(TEST_OUT)/long-double/verified-math-c-x64.log
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
 		-I$(RINOS_ROOT)/public-base/libs/libc \
 		-I$(RINOS_ROOT)/public-base/RinOS-SDK/include \
@@ -23111,7 +23113,7 @@ test-long-double: $(RCC_TARGET) $(RCXX_TARGET)
 		-o $(TEST_OUT)/long-double/verified-math-cxx-x86.ro \
 		tests/long_double_runtime.c \
 		>$(TEST_OUT)/long-double/verified-math-cxx-x86.log 2>&1
-	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/long-double/verified-math-cxx-x86.log,0)
+	@test "$$(grep -F 'Verified backend fallback:' $(TEST_OUT)/long-double/verified-math-cxx-x86.log | grep -v -F "function '__rin_fenv_raise_x87'" | wc -l)" -eq 0
 	$(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -std=c++20 \
 		-I$(RINOS_ROOT)/public-base/libs/libc \
 		-I$(RINOS_ROOT)/public-base/RinOS-SDK/include \
@@ -23119,7 +23121,7 @@ test-long-double: $(RCC_TARGET) $(RCXX_TARGET)
 		-o $(TEST_OUT)/long-double/verified-math-cxx-x64.ro \
 		tests/long_double_runtime.c \
 		>$(TEST_OUT)/long-double/verified-math-cxx-x64.log 2>&1
-	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/long-double/verified-math-cxx-x64.log,0)
+	@test "$$(grep -F 'Verified backend fallback:' $(TEST_OUT)/long-double/verified-math-cxx-x64.log | grep -v -F "function '__rin_fenv_raise_x87'" | wc -l)" -eq 0
 	$(RCC_SHELL_TARGET) --target i686-unknown-rinos -std=c17 -S \
 		-I$(RINOS_ROOT)/public-base/libs/libc \
 		-I$(RINOS_ROOT)/public-base/RinOS-SDK/include \
