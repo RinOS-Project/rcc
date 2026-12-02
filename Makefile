@@ -5269,22 +5269,24 @@ test-preprocessor-has-builtin: $(RCC_TARGET) $(RCXX_TARGET)
 		$(TEST_OUT)/preprocessor-has-builtin/c.i
 	$(GREP) -F -q 'int preprocessor_has_builtin_c(void)' \
 		$(TEST_OUT)/preprocessor-has-builtin/c.i
-	$(RCXX_SHELL_TARGET) -std=c++20 -E tests/preprocessor_has_builtin.cpp > \
+	$(RCXX_SHELL_TARGET) -std=c++20 -I$(RINOS_SDK_ROOT)/include -E tests/preprocessor_has_builtin.cpp > \
 		$(TEST_OUT)/preprocessor-has-builtin/cxx.i
 	$(GREP) -F -q 'int preprocessor_has_builtin_cxx()' \
 		$(TEST_OUT)/preprocessor-has-builtin/cxx.i
-	$(RCXX_SHELL_TARGET) -std=c++20 -E \
+	$(RCXX_SHELL_TARGET) -std=c++20 -I$(RINOS_SDK_ROOT)/include -E \
 		tests/preprocessor_libcxx_type_traits.cpp > \
 		$(TEST_OUT)/preprocessor-has-builtin/libcxx-type-traits.i
 	$(GREP) -F -q 'int preprocessor_libcxx_type_traits()' \
 		$(TEST_OUT)/preprocessor-has-builtin/libcxx-type-traits.i
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
+		-I$(RINOS_SDK_ROOT)/include \
 		-o $(TEST_OUT)/preprocessor-has-builtin/libcxx-type-traits-x86.ro \
 		tests/preprocessor_libcxx_type_traits.cpp
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -c \
+		-I$(RINOS_SDK_ROOT)/include \
 		-o $(TEST_OUT)/preprocessor-has-builtin/libcxx-type-traits-x64.ro \
 		tests/preprocessor_libcxx_type_traits.cpp
-	$(CXX) -std=c++20 -fsyntax-only \
+	$(CXX) -std=c++20 -I$(RINOS_SDK_ROOT)/include -fsyntax-only \
 		tests/preprocessor_libcxx_type_traits.cpp
 	$(RCC_TARGET) --target i686-unknown-rinos -c \
 		-o $(TEST_OUT)/preprocessor-has-builtin/c-x86.ro \
