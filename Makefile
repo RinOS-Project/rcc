@@ -21517,6 +21517,7 @@ test-cxx-libcxx-type-traits-direct: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-libcxx-type-traits-direct/x64.ro \
 		tests/cxx_libcxx_type_traits_direct.cpp
 	$(CXX) -std=c++20 -ffreestanding -pedantic-errors -Wno-pedantic -fsyntax-only \
+		-I$(RINOS_SDK_ROOT)/include \
 		tests/cxx_libcxx_type_traits_direct.cpp
 	$(call EXPECT_FAILURE,$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -c -o $(TEST_OUT)/cxx-libcxx-type-traits-direct/byvalue-defaulted-invalid.ro tests/cxx_byvalue_defaulted_assignment_invalid.cpp,$(TEST_OUT)/cxx-libcxx-type-traits-direct/byvalue-defaulted-invalid.log)
 	$(GREP) -F -q "defaulted copy-assignment operator must take a reference parameter" \
@@ -22776,6 +22777,7 @@ ifneq ($(OS),Windows_NT)
 
 	gcc -m32 -Wall -Wextra -std=c11 -g -O2 \
 		-I$(RINOS_ROOT)/public-base/libs/libc \
+		-I$(RINOS_SDK_ROOT)/include \
 		-D__rin_cmul_f32=rcc_host_complex_mul_f32 \
 		-D__rin_cmul_f64=rcc_host_complex_mul_f64 \
 		-D__rin_cdiv_f32=rcc_host_complex_div_f32 \
