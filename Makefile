@@ -1014,7 +1014,7 @@ CXX_NESTED_STRUCTURAL_UNION_ARRAY_MEMBER_PACK_SYMBOLS = \
 .PHONY: test-cxx-conversion-distinct-user-sequences
 .PHONY: test-cxx-conversion-indirect-using
 .PHONY: test-cxx-deferred-class-template-member-bodies
-.PHONY: test-cxx-qualified-member-template-call test-cxx-capturing-lambda-value test-cxx-functor-forwarding-call test-cxx-converting-ctor-reference test-cxx-duration-converting-ctor test-cxx-member-alias-chain test-cxx-atomic-enable-if-variants test-cxx-explicit-spec-noexcept
+.PHONY: test-cxx-qualified-member-template-call test-cxx-capturing-lambda-value test-cxx-functor-forwarding-call test-cxx-converting-ctor-reference test-cxx-duration-converting-ctor test-cxx-member-alias-chain test-cxx-atomic-enable-if-variants test-cxx-explicit-spec-noexcept test-cxx-defaulted-nttp-member-value test-cxx-dependent-base-partial-spec test-cxx-operator-template-adl-crowded test-cxx-common-type-duration-operator
 .PHONY: test-verified-i686-floating-comparisons test-verified-i686-floating-operations
 .PHONY: test-verified-switch-nested
 .PHONY: test-verified-cxx-explicit-throwing-destructor
@@ -1632,7 +1632,11 @@ CXX_REGRESSION_TARGETS = \
 	test-cxx-duration-converting-ctor \
 	test-cxx-member-alias-chain \
 	test-cxx-atomic-enable-if-variants \
-	test-cxx-explicit-spec-noexcept
+	test-cxx-explicit-spec-noexcept \
+	test-cxx-defaulted-nttp-member-value \
+	test-cxx-dependent-base-partial-spec \
+	test-cxx-operator-template-adl-crowded \
+	test-cxx-common-type-duration-operator
 
 define CXX_FRONTEND_ONLY_TEST
 $(call MKDIR_P,$(TEST_OUT)/$(1))
@@ -21630,6 +21634,18 @@ test-cxx-duration-converting-ctor: $(RCXX_TARGET)
 
 test-cxx-member-alias-chain: $(RCXX_TARGET)
 	$(call CXX_FRONTEND_ONLY_TEST,cxx-member-alias-chain,cxx_member_alias_chain.cpp)
+
+test-cxx-defaulted-nttp-member-value: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-defaulted-nttp-member-value,cxx_defaulted_nttp_member_value.cpp)
+
+test-cxx-dependent-base-partial-spec: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-dependent-base-partial-spec,cxx_dependent_base_partial_spec.cpp)
+
+test-cxx-operator-template-adl-crowded: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-operator-template-adl-crowded,cxx_operator_template_adl_crowded.cpp)
+
+test-cxx-common-type-duration-operator: $(RCXX_TARGET)
+	$(call CXX_FRONTEND_ONLY_TEST,cxx-common-type-duration-operator,cxx_common_type_duration_operator.cpp)
 
 test-cxx-atomic-enable-if-variants: $(RCXX_TARGET)
 	$(call CXX_FRONTEND_ONLY_TEST,cxx-atomic-enable-if-variants,cxx_atomic_enable_if_variants.cpp)
