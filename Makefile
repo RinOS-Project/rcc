@@ -22329,6 +22329,7 @@ test-cxx-atomic-aggregate-concurrency: $(RCC_TARGET) $(RCXX_TARGET) $(RLD_TARGET
 		$(RINOS_ROOT)/public-base/libs/libc/atomic_runtime_fallback.c
 	$(RLD_TARGET) --target i686-unknown-rinos --emit-unsigned-v3 \
 		--dep rincrt.rll --import __errno_location=rincrt.rll@function \
+		--import malloc=rincrt.rll@function --import free=rincrt.rll@function \
 		-e verified_atomic_pair_increment \
 		-o $(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-x86.rin \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-x86.ro \
@@ -22336,9 +22337,12 @@ test-cxx-atomic-aggregate-concurrency: $(RCC_TARGET) $(RCXX_TARGET) $(RLD_TARGET
 	$(RINVALIDATE) --kind executable --arch x86 --allow-unsigned \
 		--exact-dependencies --require-dependency rincrt.rll \
 		--exact-imports --require-import rincrt.rll:__errno_location@function \
+		--require-import rincrt.rll:malloc@function \
+		--require-import rincrt.rll:free@function \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-x86.rin
 	$(RLD_TARGET) --target x86_64-unknown-rinos --emit-unsigned-v3 \
 		--dep rincrt.rll --import __errno_location=rincrt.rll@function \
+		--import malloc=rincrt.rll@function --import free=rincrt.rll@function \
 		-e verified_atomic_pair_increment \
 		-o $(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-x64.rin \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-x64.ro \
@@ -22346,9 +22350,12 @@ test-cxx-atomic-aggregate-concurrency: $(RCC_TARGET) $(RCXX_TARGET) $(RLD_TARGET
 	$(RINVALIDATE) --kind executable --arch x86_64 --allow-unsigned \
 		--exact-dependencies --require-dependency rincrt.rll \
 		--exact-imports --require-import rincrt.rll:__errno_location@function \
+		--require-import rincrt.rll:malloc@function \
+		--require-import rincrt.rll:free@function \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-x64.rin
 	$(RLD_TARGET) --target i686-unknown-rinos --emit-unsigned-v3 \
 		--dep rincrt.rll --import __errno_location=rincrt.rll@function \
+		--import malloc=rincrt.rll@function --import free=rincrt.rll@function \
 		-e verified_atomic_double_store_load \
 		-o $(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-verified-x86.rin \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/verified-x86-o2.ro \
@@ -22357,9 +22364,12 @@ test-cxx-atomic-aggregate-concurrency: $(RCC_TARGET) $(RCXX_TARGET) $(RLD_TARGET
 	$(RINVALIDATE) --kind executable --arch x86 --allow-unsigned \
 		--exact-dependencies --require-dependency rincrt.rll \
 		--exact-imports --require-import rincrt.rll:__errno_location@function \
+		--require-import rincrt.rll:malloc@function \
+		--require-import rincrt.rll:free@function \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-verified-x86.rin
 	$(RLD_TARGET) --target x86_64-unknown-rinos --emit-unsigned-v3 \
 		--dep rincrt.rll --import __errno_location=rincrt.rll@function \
+		--import malloc=rincrt.rll@function --import free=rincrt.rll@function \
 		-e verified_atomic_double_store_load \
 		-o $(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-verified-x64.rin \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/verified-x64-o2.ro \
@@ -22367,9 +22377,12 @@ test-cxx-atomic-aggregate-concurrency: $(RCC_TARGET) $(RCXX_TARGET) $(RLD_TARGET
 	$(RINVALIDATE) --kind executable --arch x86_64 --allow-unsigned \
 		--exact-dependencies --require-dependency rincrt.rll \
 		--exact-imports --require-import rincrt.rll:__errno_location@function \
+		--require-import rincrt.rll:malloc@function \
+		--require-import rincrt.rll:free@function \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-verified-x64.rin
 	$(RLD_TARGET) --target i686-unknown-rinos --emit-unsigned-v3 \
 		--dep rincrt.rll --import __errno_location=rincrt.rll@function \
+		--import malloc=rincrt.rll@function --import free=rincrt.rll@function \
 		-e verified_atomic_ref_char \
 		-o $(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-ref-verified-x86.rin \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/verified-x86-o2.ro \
@@ -22378,9 +22391,12 @@ test-cxx-atomic-aggregate-concurrency: $(RCC_TARGET) $(RCXX_TARGET) $(RLD_TARGET
 	$(RINVALIDATE) --kind executable --arch x86 --allow-unsigned \
 		--exact-dependencies --require-dependency rincrt.rll \
 		--exact-imports --require-import rincrt.rll:__errno_location@function \
+		--require-import rincrt.rll:malloc@function \
+		--require-import rincrt.rll:free@function \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-ref-verified-x86.rin
 	$(RLD_TARGET) --target x86_64-unknown-rinos --emit-unsigned-v3 \
 		--dep rincrt.rll --import __errno_location=rincrt.rll@function \
+		--import malloc=rincrt.rll@function --import free=rincrt.rll@function \
 		-e verified_atomic_ref_char \
 		-o $(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-ref-verified-x64.rin \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/verified-x64-o2.ro \
@@ -22388,6 +22404,8 @@ test-cxx-atomic-aggregate-concurrency: $(RCC_TARGET) $(RCXX_TARGET) $(RLD_TARGET
 	$(RINVALIDATE) --kind executable --arch x86_64 --allow-unsigned \
 		--exact-dependencies --require-dependency rincrt.rll \
 		--exact-imports --require-import rincrt.rll:__errno_location@function \
+		--require-import rincrt.rll:malloc@function \
+		--require-import rincrt.rll:free@function \
 		$(TEST_OUT)/cxx-atomic-aggregate-concurrency/atomic-ref-verified-x64.rin
 ifeq ($(OS),Windows_NT)
 	@echo "C++ aggregate atomic RIN validation completed"
@@ -22398,7 +22416,6 @@ else
 	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-unused-but-set-variable \
 		-DRIN_USERSPACE -DRIN_HOST_LINUX_FUTEX_TEST \
 		-ffunction-sections -fdata-sections \
-		-I$(RINOS_ROOT)/public-base/libs/libc \
 		-I$(RINOS_SDK_ROOT)/include -c \
 		-o $(TEST_OUT)/cxx-atomic-aggregate-concurrency/runtime-host.o \
 		$(RINOS_ROOT)/public-base/libs/libc/atomic_runtime_fallback.c

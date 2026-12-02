@@ -26396,6 +26396,38 @@ static void gen_function(Module* mod, Decl* decl) {
  * Main Code Generation Entry
  * ═══════════════════════════════════════ */
 
+/* A C `static inline` definition is emitted only when the module references
+ * it, as C compilers drop unused inline functions.  Emitting an unreferenced
+ * one would also emit its external references, which the link cannot satisfy
+ * (for example a runtime fallback that never calls the multibyte helpers). */
+static bool codegen_lazy_static_inline(const Decl* declaration) {
+    return declaration->kind == DECL_FUNC && declaration->func_body &&
+           !declaration->is_module_imported_record &&
+           declaration->storage == STORAGE_STATIC &&
+           declaration->func_is_inline && !declaration->func_has_cxx_linkage;
+}
+
+static bool codegen_function_defined32(const char* name) {
+    for (FuncDef* def = func_defs; def; def = def->next) {
+        if (strcmp(def->name, name) == 0) return true;
+    }
+    return false;
+}
+
+/* References are recorded as unresolved call targets or as module
+ * relocations; the relocations include every data-section address of a
+ * function, so together they are the complete set of uses. */
+static bool codegen_function_referenced32(const Module* mod, const char* name) {
+    for (FuncCallRef* ref = func_call_refs; ref; ref = ref->next) {
+        if (strcmp(ref->func_name, name) == 0) return true;
+    }
+    for (int index = 0; index < mod->reloc_count; ++index) {
+        const char* target = mod->relocs_arr[index].symbol_name;
+        if (target && strcmp(target, name) == 0) return true;
+    }
+    return false;
+}
+
 Module* rcc_codegen(AST* ast) {
     Module* mod = codegen_new();
     mod->debug_ast = ast;
@@ -26428,10 +26460,24 @@ Module* rcc_codegen(AST* ast) {
         }
     }
 
-    /* Second pass: generate code for each defined function */
+    /* Second pass: generate code for each defined function.  Non-inline
+     * definitions are generated in the first round; a static inline is
+     * generated once a module reference names it, and rounds repeat while a
+     * newly generated body adds such a reference. */
+    {
+    bool first_round = true;
+    for (;;) {
+    bool progressed = false;
     for (DeclList* d = ast->decls; d; d = d->next) {
+        bool lazy = codegen_lazy_static_inline(d->decl);
         if (d->decl->kind == DECL_FUNC && d->decl->func_body &&
-            !d->decl->is_module_imported_record) {
+            !d->decl->is_module_imported_record &&
+            (lazy
+                 ? (!codegen_function_defined32(decl_link_name(d->decl)) &&
+                    codegen_function_referenced32(
+                        mod, decl_link_name(d->decl)))
+                 : first_round)) {
+            if (lazy) progressed = true;
             /* Itanium member-function pointers reserve the low bit of a
              * direct function address to distinguish virtual slots. */
             if ((code_offset(mod) & 1u) != 0u) {
@@ -26465,6 +26511,10 @@ Module* rcc_codegen(AST* ast) {
                 module_mark_symbol_weak(mod, decl_link_name(d->decl));
             }
         }
+    }
+    if (!first_round && !progressed) break;
+    first_round = false;
+    }
     }
 
     codegen_emit_static_local_cleanups32(mod);

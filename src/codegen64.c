@@ -20266,6 +20266,33 @@ void codegen_emit_cxx_vtable_thunks64(Module* mod, CxxNamespace* ns) {
  * Main Entry for 64-bit Code Generation
  * ═══════════════════════════════════════ */
 
+/* Mirrors codegen_lazy_static_inline in codegen.c: a C `static inline`
+ * definition is generated only when the module references it. */
+static bool codegen_lazy_static_inline64(const Decl* declaration) {
+    return declaration->kind == DECL_FUNC && declaration->func_body &&
+           !declaration->is_module_imported_record &&
+           declaration->storage == STORAGE_STATIC &&
+           declaration->func_is_inline && !declaration->func_has_cxx_linkage;
+}
+
+static bool codegen_function_defined64(const char* name) {
+    for (FuncDef64* def = func_defs64; def; def = def->next) {
+        if (strcmp(def->name, name) == 0) return true;
+    }
+    return false;
+}
+
+static bool codegen_function_referenced64(const Module* mod, const char* name) {
+    for (FuncCallRef64* ref = func_call_refs64; ref; ref = ref->next) {
+        if (strcmp(ref->function_name, name) == 0) return true;
+    }
+    for (int index = 0; index < mod->reloc_count; ++index) {
+        const char* target = mod->relocs_arr[index].symbol_name;
+        if (target && strcmp(target, name) == 0) return true;
+    }
+    return false;
+}
+
 Module* rcc_codegen64(AST* ast) {
     Module* mod = codegen_new();
     mod->debug_ast = ast;
@@ -20298,10 +20325,24 @@ Module* rcc_codegen64(AST* ast) {
         }
     }
 
-    /* Second pass: generate code for each defined function */
+    /* Second pass: generate code for each defined function.  Non-inline
+     * definitions are generated in the first round; a static inline is
+     * generated once a module reference names it, and rounds repeat while a
+     * newly generated body adds such a reference. */
+    {
+    bool first_round = true;
+    for (;;) {
+    bool progressed = false;
     for (DeclList* d = ast->decls; d; d = d->next) {
+        bool lazy = codegen_lazy_static_inline64(d->decl);
         if (d->decl->kind == DECL_FUNC && d->decl->func_body &&
-            !d->decl->is_module_imported_record) {
+            !d->decl->is_module_imported_record &&
+            (lazy
+                 ? (!codegen_function_defined64(decl_link_name(d->decl)) &&
+                    codegen_function_referenced64(
+                        mod, decl_link_name(d->decl)))
+                 : first_round)) {
+            if (lazy) progressed = true;
             /* Itanium member-function pointers reserve the low bit of a
              * direct function address to distinguish virtual slots. */
             if ((code_offset(mod) & 1u) != 0u) {
@@ -20330,6 +20371,10 @@ Module* rcc_codegen64(AST* ast) {
                 module_mark_symbol_weak(mod, decl_link_name(d->decl));
             }
         }
+    }
+    if (!first_round && !progressed) break;
+    first_round = false;
+    }
     }
 
     codegen_emit_static_local_cleanups64(mod);
