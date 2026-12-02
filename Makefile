@@ -105,7 +105,7 @@ $(call CXX_WINDOWS_ENTRY_TEST,$(1),$(2),$(3),$(4))
 endef
 else
 define CXX_PORTABLE_ENTRY_TEST
-$(call CXX_POSIX_ENTRY_TEST,$(1),$(2))
+$(call CXX_POSIX_ENTRY_TEST,$(1),$(2),,$(4))
 endef
 endif
 
@@ -416,7 +416,7 @@ $(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 $(CC) -m32 -c -o $(TEST_OUT)/$(1)/x86.o $(TEST_OUT)/$(1)/x86.s
 $(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 	-o $(TEST_OUT)/$(1)/x64.s tests/$(2)
-$(CC) -no-pie -o $(TEST_OUT)/$(1)/x64 $(TEST_OUT)/$(1)/x64.s
+$(CC) -no-pie -I$(RINOS_SDK_ROOT)/include -o $(TEST_OUT)/$(1)/x64 $(TEST_OUT)/$(1)/x64.s $(4)
 $(TEST_OUT)/$(1)/x64
 endef
 
@@ -461,7 +461,7 @@ $(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 $(CC) -m32 -c -o $(TEST_OUT)/$(1)/x86.o $(TEST_OUT)/$(1)/x86.s
 $(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 	-o $(TEST_OUT)/$(1)/x64.s tests/$(2)
-$(CC) -no-pie -o $(TEST_OUT)/$(1)/x64 $(TEST_OUT)/$(1)/x64.s
+$(CC) -no-pie -I$(RINOS_SDK_ROOT)/include -o $(TEST_OUT)/$(1)/x64 $(TEST_OUT)/$(1)/x64.s $(4)
 $(TEST_OUT)/$(1)/x64
 endef
 endif
@@ -21382,8 +21382,8 @@ endif
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-allocation-diamond-lookup)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-parenthesized-new-type)
 	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-global-allocation-operators,cxx_global_allocation_resolution.cpp)
-	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-global-allocation-fallback,cxx_global_allocation_fallback.cpp,,tests/cxx_language_core_host_no_allocator.c)
-	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-class-specific-allocation,cxx_class_specific_allocation.cpp,,tests/cxx_language_core_host_no_allocator.c)
+	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-global-allocation-fallback,cxx_global_allocation_fallback.cpp,,tests/cxx_language_core_host_no_allocator.c ../../libs/libcxx/new_runtime.c)
+	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-class-specific-allocation,cxx_class_specific_allocation.cpp,,tests/cxx_language_core_host_no_allocator.c ../../libs/libcxx/new_runtime.c)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors \
 		-fsyntax-only tests/cxx_global_allocation_resolution.cpp
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors \
@@ -21425,7 +21425,7 @@ endif
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors -fsyntax-only tests/cxx_class_allocation_diamond_lookup.cpp
 	$(call CXX_PORTABLE_ENTRY_TEST,cxx-class-allocation-multiple-using-selection,cxx_class_allocation_multiple_using_selection.cpp)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors -fsyntax-only tests/cxx_class_allocation_multiple_using_selection.cpp
-	$(call CXX_PORTABLE_ENTRY_TEST,cxx-parenthesized-new-type,cxx_parenthesized_new_type.cpp,,tests/cxx_language_core_host_no_allocator.c)
+	$(call CXX_PORTABLE_ENTRY_TEST,cxx-parenthesized-new-type,cxx_parenthesized_new_type.cpp,,tests/cxx_libcxx_new_host_hooks.c ../../libs/libcxx/new_runtime.c)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors -fsyntax-only tests/cxx_parenthesized_new_type.cpp
 	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx-global-allocation-operators,cxx_global_allocation_resolution.cpp,39)
 	$(CC) $(CFLAGS) -I$(INCDIR) \

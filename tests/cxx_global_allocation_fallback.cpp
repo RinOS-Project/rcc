@@ -15,6 +15,7 @@ extern "C" void rin_free(void* pointer) {
     ++deallocation_calls;
 }
 
+
 int main() {
     int* value = new int(42);
     bool initialized = allocation_calls == 1 && *value == 42;
