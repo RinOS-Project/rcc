@@ -1641,10 +1641,12 @@ CXX_REGRESSION_TARGETS = \
 define CXX_FRONTEND_ONLY_TEST
 $(call MKDIR_P,$(TEST_OUT)/$(1))
 $(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
+	-I$(RINOS_SDK_ROOT)/include \
 	-o $(TEST_OUT)/$(1)/x86.ro tests/$(2)
 $(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -c \
+	-I$(RINOS_SDK_ROOT)/include \
 	-o $(TEST_OUT)/$(1)/x64.ro tests/$(2)
-$(CXX) -std=c++20 -fsyntax-only tests/$(2)
+$(CXX) -std=c++20 -I$(RINOS_SDK_ROOT)/include -fsyntax-only tests/$(2)
 @echo "C++ frontend regression completed: $(2)"
 endef
 
