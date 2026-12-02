@@ -50420,6 +50420,25 @@ static bool cxx_template_class_derives_from(const CxxClass* derived,
     return false;
 }
 
+/* [over.ics.rank]: a pointer to a class B is a better target than a
+ * pointer to void for the same class-pointer source.  Returns 1 when the
+ * left pointee is the class and the right is void, -1 for the reverse. */
+static int cxx_pointer_base_over_void_relation(const Type* left,
+                                               const Type* right) {
+    const Type* left_pointee;
+    const Type* right_pointee;
+    if (!left || !right || left->kind != TYPE_PTR ||
+        right->kind != TYPE_PTR) return 0;
+    left_pointee = left->base;
+    right_pointee = right->base;
+    if (!left_pointee || !right_pointee) return 0;
+    if (left_pointee->kind == TYPE_STRUCT &&
+        right_pointee->kind == TYPE_VOID) return 1;
+    if (left_pointee->kind == TYPE_VOID &&
+        right_pointee->kind == TYPE_STRUCT) return -1;
+    return 0;
+}
+
 static int cxx_template_conversion_vector_relation(
     const CxxFunctionTemplateMatch* left,
     const CxxFunctionTemplateMatch* right, bool* incomparable) {
@@ -50442,6 +50461,24 @@ static int cxx_template_conversion_vector_relation(
                     left->conversion_methods[index],
                     left->conversion_targets[index],
                     right->conversion_targets[index]);
+                if (relation > 0) left_better = true;
+                if (relation < 0) right_better = true;
+            }
+            else if (!left->conversion_methods[index] &&
+                     !right->conversion_methods[index] &&
+                     left->conversion_targets[index] &&
+                     right->conversion_targets[index] &&
+                     left->conversion_targets[index]->is_reference &&
+                     right->conversion_targets[index]->is_reference &&
+                     left->conversion_targets[index]->base &&
+                     right->conversion_targets[index]->base) {
+                /* Template candidates record no conversion method for some
+                 * class-pointer user conversions.  Both reference targets
+                 * are reached through the same conversion, so the pointee
+                 * rule decides between a base pointer and void*. */
+                int relation = cxx_pointer_base_over_void_relation(
+                    left->conversion_targets[index]->base,
+                    right->conversion_targets[index]->base);
                 if (relation > 0) left_better = true;
                 if (relation < 0) right_better = true;
             }
@@ -50503,6 +50540,12 @@ static int cxx_template_conversion_vector_relation(
                         qualification_relation = -1;
                     }
                 }
+            }
+            if (qualification_relation == 0 && left_target && right_target &&
+                left_target->is_reference && right_target->is_reference &&
+                left_target->base && right_target->base) {
+                qualification_relation = cxx_pointer_base_over_void_relation(
+                    left_target->base, right_target->base);
             }
             if (qualification_relation == 0 &&
                 left->conversion_ranks[index] == 8 && left_target &&
