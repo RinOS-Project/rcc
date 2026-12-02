@@ -56787,12 +56787,95 @@ static bool cxx_decltype_member_chain_root_is_ident(const Expr* expression) {
     return expression && expression->kind == EXPR_IDENT;
 }
 
+/* decltype(e.f<Args...>()) where f is a member function template of e's class:
+ * the call's type is f's declared return type with the explicit type arguments
+ * substituted.  Returns NULL unless every explicit argument is a type and the
+ * substituted result is concrete. */
+static Type* cxx_decltype_member_template_call_type(Expr* call) {
+    Expr* member = call ? call->call_func : NULL;
+    Type* object_type;
+    CxxClass* owner;
+    CxxTemplate* method_template = NULL;
+    Type* declared_return = NULL;
+    Type** arguments;
+    int64_t* values;
+    bool* present;
+    Type* result;
+
+    if (!member || (member->kind != EXPR_MEMBER &&
+                    member->kind != EXPR_PTR_MEMBER) ||
+        !member->member_has_template_arguments ||
+        member->member_template_argument_count <= 0 ||
+        !member->member_name) {
+        return NULL;
+    }
+    object_type = cxx_parser_expression_type(member->member_base);
+    if (member->kind == EXPR_PTR_MEMBER) {
+        if (!object_type || object_type->kind != TYPE_PTR) return NULL;
+        object_type = object_type->base;
+    }
+    if (!object_type || (object_type->kind != TYPE_STRUCT &&
+                         object_type->kind != TYPE_UNION)) {
+        return NULL;
+    }
+    owner = object_type->cxx_class;
+    if (!owner && object_type->cxx_template &&
+        object_type->cxx_template->kind == TMPL_CLASS) {
+        owner = object_type->cxx_template->templated_class;
+    }
+    if (!owner) return NULL;
+    for (struct CxxMember* entry = owner->members; entry; entry = entry->next) {
+        CxxMethod* method = entry->method;
+        if (method && method->member_template && method->decl &&
+            method->decl->type && method->decl->type->kind == TYPE_FUNC &&
+            ((method->decl->name &&
+              strcmp(method->decl->name, member->member_name) == 0) ||
+             (method->source_name &&
+              strcmp(method->source_name, member->member_name) == 0))) {
+            method_template = method->member_template;
+            declared_return = method->decl->type->ret_type;
+            break;
+        }
+    }
+    if (!method_template || !declared_return) return NULL;
+    if (method_template->param_count != member->member_template_argument_count ||
+        cxx_class_pack_index(method_template) >= 0) {
+        return NULL;
+    }
+    arguments = ast_arena_alloc(sizeof(*arguments) *
+                                (size_t)method_template->param_count);
+    values = ast_arena_alloc(sizeof(*values) *
+                             (size_t)method_template->param_count);
+    present = ast_arena_alloc(sizeof(*present) *
+                              (size_t)method_template->param_count);
+    for (int index = 0; index < method_template->param_count; ++index) {
+        CxxParsedTemplateArgument* explicit_argument =
+            &member->member_template_arguments[index];
+        if (method_template->params[index].kind != TPARAM_TYPE ||
+            !explicit_argument->is_type || !explicit_argument->type) {
+            return NULL;
+        }
+        arguments[index] = explicit_argument->type;
+        values[index] = 0;
+        present[index] = false;
+    }
+    result = substitute_template_type(method_template, declared_return,
+                                      arguments, method_template->param_count,
+                                      values, present);
+    if (!result || result->cxx_dependent) return NULL;
+    return result;
+}
+
 static Type* cxx_decltype_parsed_expression_type(Expr* expression,
                                                  SourceLoc loc) {
     Type* object_type;
     if (!expression) return NULL;
     switch (expression->kind) {
-        case EXPR_CALL:
+        case EXPR_CALL: {
+            Type* template_call_type =
+                cxx_decltype_member_template_call_type(expression);
+            if (template_call_type) return template_call_type;
+        }
             if (expression->call_func &&
                 (expression->call_func->kind == EXPR_MEMBER ||
                  expression->call_func->kind == EXPR_PTR_MEMBER) &&

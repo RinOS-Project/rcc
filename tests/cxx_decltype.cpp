@@ -64,6 +64,17 @@ template <typename T> int dependent_member_call_pointer_size() {
     return (int)sizeof(p);
 }
 
+template <typename T> struct DependentConverter {
+    T value;
+    template <typename U> U as() const { return (U)value; }
+};
+
+template <typename T> int dependent_member_template_call_size() {
+    DependentConverter<T> c{};
+    decltype(c.template as<long>()) x = 1;
+    return (int)sizeof(x);
+}
+
 static int dependent_member_decltype_probe(void) {
     return dependent_member_item_size<short>() == (int)sizeof(short) &&
            dependent_member_pointer_size<short>() == (int)sizeof(short*) &&
@@ -72,7 +83,8 @@ static int dependent_member_decltype_probe(void) {
            dependent_member_class_size<short>() == (int)sizeof(DependentBox<short>) &&
            dependent_member_parenthesized_size<short>() == (int)sizeof(short) &&
            dependent_member_call_size<short>() == (int)sizeof(short) &&
-           dependent_member_call_pointer_size<short>() == (int)sizeof(short*)
+           dependent_member_call_pointer_size<short>() == (int)sizeof(short*) &&
+           dependent_member_template_call_size<short>() == (int)sizeof(long)
                ? 0
                : 1;
 }
