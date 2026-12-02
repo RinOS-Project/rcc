@@ -36275,7 +36275,8 @@ static bool sema_expr_tree_has_dependent_type(const Expr* expr,
             if (expr->ident_decl &&
                 (sema_cxx_type_trait_type_is_dependent(
                      expr->ident_decl->type, 0u) ||
-                 (expr->ident_decl->var_cxx_owner_class &&
+                 (expr->ident_decl->kind == DECL_VAR &&
+                  expr->ident_decl->var_cxx_owner_class &&
                   sema_cxx_type_trait_type_is_dependent(
                       expr->ident_decl->var_cxx_owner_class->type, 0u)))) {
                 return true;
