@@ -32386,6 +32386,9 @@ static Type* sema_expr_impl(Expr* expr) {
                 expr->type = type_int;
                 break;
             }
+            if (expr->unary_operand && expr->unary_operand->kind == EXPR_COMPOUND) {
+                expr->unary_operand->compound_address_taken = true;
+            }
             Type* t = sema_expr(expr->unary_operand);
             Type* addressed_type = t;
             Type* implicit_object_type = t;
@@ -40970,6 +40973,9 @@ static void sema_initializer(Type* type, Expr* initializer) {
         return;
     }
     sema_initializer(type, initializer->compound_init->expr);
+    /* An addressed literal stays an object: the element is initialized in
+     * place and the compound node keeps the storage that `&` names. */
+    if (initializer->compound_address_taken) return;
     *initializer = *initializer->compound_init->expr;
 }
 

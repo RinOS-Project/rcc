@@ -2081,6 +2081,7 @@ Expr* expr_initializer_list(ExprList* items, SourceLoc loc) {
     e->compound_init = items;
     e->compound_offset = 0;
     e->compound_value_init = false;
+    e->compound_address_taken = false;
     e->compound_copy_init = false;
     e->compound_copy_list_init = false;
     e->compound_paren_init = false;

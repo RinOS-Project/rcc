@@ -1280,6 +1280,10 @@ struct Expr {
             ExprList* compound_cxx_virtual_base_initializers;
             int compound_offset;     /* Assigned automatic-storage slot. */
             bool compound_value_init; /* Spelled as an empty C++ {} list. */
+            /* The literal is the operand of unary &: it names an object, so a
+             * scalar literal keeps its compound node rather than collapsing
+             * to its element (C17 6.5.2.5 makes it an lvalue). */
+            bool compound_address_taken;
             bool compound_copy_init;  /* C++ copy-initialization (`T t = x`). */
             bool compound_copy_list_init; /* C++ copy-list initialization. */
             bool compound_paren_init; /* C++20 aggregate `T t(a, b)`. */
