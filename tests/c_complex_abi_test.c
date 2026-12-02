@@ -192,7 +192,7 @@ static ComplexBinary64Pair RINOS_ABI complex_import_csqrtl(
 }
 
 static int RINOS_ABI complex_import_feclearexcept(int excepts) {
-#if defined(__i386__) || defined(_M_IX86)
+#if (defined(__i386__) || defined(_M_IX86)) && defined(_WIN32)
     (void)excepts;
     (void)_clearfp();
     _mm_setcsr(_mm_getcsr() & ~(unsigned int)excepts);
@@ -202,7 +202,7 @@ static int RINOS_ABI complex_import_feclearexcept(int excepts) {
 #endif
 }
 
-#if defined(__i386__) || defined(_M_IX86)
+#if (defined(__i386__) || defined(_M_IX86)) && defined(_WIN32)
 static unsigned int complex_win32_fenv_exceptions_to_rinos(
     unsigned int status) {
     unsigned int rinos_status = 0u;
@@ -219,7 +219,7 @@ static unsigned int complex_win32_fenv_exceptions_to_rinos(
 #endif
 
 static int RINOS_ABI complex_import_fetestexcept(int excepts) {
-#if defined(__i386__) || defined(_M_IX86)
+#if (defined(__i386__) || defined(_M_IX86)) && defined(_WIN32)
     unsigned int x87_status = 0u;
     unsigned int sse_status = 0u;
     _statusfp2(&x87_status, &sse_status);
