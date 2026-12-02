@@ -338,14 +338,14 @@ $(TEST_OUT)/cxx-new-runtime-$(HOST_BUILD_TAG)-x64.o: \
 	../../libs/libcxx/new_runtime.c
 	$(call MKDIR_P,$(TEST_OUT))
 	$(CC) -c -ffreestanding -fno-builtin -fno-stack-protector \
-		-fno-pic -fno-pie -I$(RINOS_SDK_ROOT)/include \
+		-fPIE -I$(RINOS_SDK_ROOT)/include \
 		-I../../libs/libcxx -o $@ ../../libs/libcxx/new_runtime.c
 
 $(TEST_OUT)/cxx-new-hooks-$(HOST_BUILD_TAG)-x64.o: \
 	tests/cxx_new_delete_runtime_hooks.c
 	$(call MKDIR_P,$(TEST_OUT))
 	$(CC) -c -ffreestanding -fno-builtin -fno-stack-protector \
-		-fno-pic -fno-pie -o $@ tests/cxx_new_delete_runtime_hooks.c
+		-fPIE -o $@ tests/cxx_new_delete_runtime_hooks.c
 ifeq ($(OS),Windows_NT)
 CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES = $(CXX_HOST_EXCEPTION_RUNTIME)
 else
@@ -19909,7 +19909,8 @@ test-cxx-constructor-body: $(RCXX_TARGET)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constructor-body)
 	$(call CXX_WINDOWS_CONSTRUCTOR_TEST,cxx-constructor-body,cxx_constructor_body.cpp,cxx_constructor_body_run_test.c)
 else
-test-cxx-constructor-body: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES)
+test-cxx-constructor-body: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES) \
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constructor-body)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constructor-body/x86.s \
@@ -19920,12 +19921,14 @@ test-cxx-constructor-body: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES
 	$(CC) -m32 -o $(TEST_OUT)/cxx-constructor-body/run-x86 \
 		tests/cxx_constructor_body_run_test.c \
 		$(TEST_OUT)/cxx-constructor-body/x86.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME_I686)
+		$(CXX_HOST_EXCEPTION_RUNTIME_I686) \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constructor-body/run-x86
 	$(CC) -o $(TEST_OUT)/cxx-constructor-body/run-x64 \
 		tests/cxx_constructor_body_run_test.c \
 		$(TEST_OUT)/cxx-constructor-body/x64.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constructor-body/run-x64
 	@echo "Dual-architecture C++ constructor-body lowering tests completed"
 endif
