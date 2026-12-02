@@ -5840,7 +5840,7 @@ ifeq ($(OS),Windows_NT)
 	$(TEST_OUT)/cxx-language-core/inheritance-x64-host
 else
 	bash tests/run_cxx_language_core.sh $(TEST_OUT)/cxx-language-core \
-		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_HOST_EXCEPTION_RUNTIME)
 endif
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-language-core/template-call-x86.ro \
