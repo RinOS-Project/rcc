@@ -4469,7 +4469,7 @@ test-cxx-initializer-list: $(RCXX_TARGET)
 	$(call ASSERT_ABSENT,$(TEST_OUT)/cxx-initializer-list/array-reference-nonconst-x64.ro)
 	@echo "C++ initializer_list tests completed"
 
-test-cxx-defaulted-equality: $(RCXX_TARGET)
+test-cxx-defaulted-equality: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-defaulted-equality)
 	$(call CXX_POSIX_ENTRY_TEST,cxx-defaulted-equality,cxx_defaulted_equality.cpp)
 	$(call EXPECT_FAILURE,$(CXX) -std=c++20 -pedantic-errors -fsyntax-only tests/cxx_defaulted_union_equality_invalid.cpp,$(TEST_OUT)/cxx-defaulted-equality/gcc-union-invalid.log)
@@ -4523,7 +4523,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-defaulted-equality/x86 \
 		$(TEST_OUT)/cxx-defaulted-equality/start-x86.o \
-		$(TEST_OUT)/cxx-defaulted-equality/x86.o
+		$(TEST_OUT)/cxx-defaulted-equality/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-defaulted-equality/x86
 endif
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors \
@@ -5533,7 +5534,7 @@ test-property-gate: $(RCC_TARGET) $(RCXX_TARGET)
 test-fuzz: $(RCC_TARGET) $(RCXX_TARGET)
 	$(PYTHON) scripts/fuzz_compile.py --rcc $(RCC_TARGET) --rccxx $(RCXX_TARGET)
 
-test-cxx-enum-class: $(RCXX_TARGET)
+test-cxx-enum-class: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-enum-class)
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -O2 \
 		-fverified-backend -v -c \
@@ -5615,7 +5616,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-enum-class/enum-x86 \
 		$(TEST_OUT)/cxx-enum-class/start-x86.o \
-		$(TEST_OUT)/cxx-enum-class/enum-x86.o
+		$(TEST_OUT)/cxx-enum-class/enum-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-enum-class/enum-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-enum-class/enum-x64.s \
@@ -5627,7 +5629,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-enum-class/enum-x64 \
 		$(TEST_OUT)/cxx-enum-class/start-x64.o \
-		$(TEST_OUT)/cxx-enum-class/enum-x64.o
+		$(TEST_OUT)/cxx-enum-class/enum-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-enum-class/enum-x64
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-enum-class/enum-x64-o2.s \
@@ -5637,7 +5640,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-enum-class/enum-x64-o2 \
 		$(TEST_OUT)/cxx-enum-class/start-x64.o \
-		$(TEST_OUT)/cxx-enum-class/enum-x64-o2.o
+		$(TEST_OUT)/cxx-enum-class/enum-x64-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-enum-class/enum-x64-o2
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-enum-class/unary-plus-conversion-x64-o2.s \
@@ -5647,7 +5651,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-enum-class/unary-plus-conversion-x64-o2 \
 		$(TEST_OUT)/cxx-enum-class/start-x64.o \
-		$(TEST_OUT)/cxx-enum-class/unary-plus-conversion-x64-o2.o
+		$(TEST_OUT)/cxx-enum-class/unary-plus-conversion-x64-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-enum-class/unary-plus-conversion-x64-o2
 endif
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 \
@@ -5903,7 +5908,7 @@ test-cxx-no-unique-address: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-no-unique-address/invalid-x64.log
 	@echo "C++20 no_unique_address layout and version diagnostics completed"
 
-test-cxx-multiple-inheritance-virtual: $(RCXX_TARGET)
+test-cxx-multiple-inheritance-virtual: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-multiple-inheritance-virtual)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-multiple-inheritance-virtual,test,cxx_multiple_inheritance_virtual.cpp)
@@ -5918,7 +5923,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x86 \
 		$(TEST_OUT)/cxx-multiple-inheritance-virtual/start-x86.o \
-		$(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x86.o
+		$(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x64.s \
@@ -5930,12 +5936,13 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x64 \
 		$(TEST_OUT)/cxx-multiple-inheritance-virtual/start-x64.o \
-		$(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x64.o
+		$(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-multiple-inheritance-virtual/test-x64
 endif
 	@echo "C++ secondary virtual-base vptr test completed"
 
-test-cxx-primary-vtable-base-layout: $(RCXX_TARGET)
+test-cxx-primary-vtable-base-layout: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-primary-vtable-base-layout)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-primary-vtable-base-layout,test,cxx_primary_vtable_base_layout.cpp)
@@ -5950,7 +5957,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-primary-vtable-base-layout/test-x86 \
 		$(TEST_OUT)/cxx-primary-vtable-base-layout/start-x86.o \
-		$(TEST_OUT)/cxx-primary-vtable-base-layout/test-x86.o
+		$(TEST_OUT)/cxx-primary-vtable-base-layout/test-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-primary-vtable-base-layout/test-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-primary-vtable-base-layout/test-x64.s \
@@ -5962,12 +5970,13 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-primary-vtable-base-layout/test-x64 \
 		$(TEST_OUT)/cxx-primary-vtable-base-layout/start-x64.o \
-		$(TEST_OUT)/cxx-primary-vtable-base-layout/test-x64.o
+		$(TEST_OUT)/cxx-primary-vtable-base-layout/test-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-primary-vtable-base-layout/test-x64
 endif
 	@echo "C++ primary vtable base layout test completed"
 
-test-cxx-secondary-virtual-override: $(RCXX_TARGET)
+test-cxx-secondary-virtual-override: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-secondary-virtual-override)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-secondary-virtual-override,test,cxx_secondary_virtual_override.cpp)
@@ -5982,7 +5991,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-secondary-virtual-override/test-x86 \
 		$(TEST_OUT)/cxx-secondary-virtual-override/start-x86.o \
-		$(TEST_OUT)/cxx-secondary-virtual-override/test-x86.o
+		$(TEST_OUT)/cxx-secondary-virtual-override/test-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-secondary-virtual-override/test-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-secondary-virtual-override/test-x64.s \
@@ -5994,12 +6004,13 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-secondary-virtual-override/test-x64 \
 		$(TEST_OUT)/cxx-secondary-virtual-override/start-x64.o \
-		$(TEST_OUT)/cxx-secondary-virtual-override/test-x64.o
+		$(TEST_OUT)/cxx-secondary-virtual-override/test-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-secondary-virtual-override/test-x64
 endif
 	@echo "C++ secondary virtual override execution test completed"
 
-test-cxx-virtual-base: $(RCXX_TARGET)
+test-cxx-virtual-base: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-virtual-base)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-virtual-base,test,cxx_virtual_base.cpp)
@@ -6014,7 +6025,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base/test-x86 \
 		$(TEST_OUT)/cxx-virtual-base/start-x86.o \
-		$(TEST_OUT)/cxx-virtual-base/test-x86.o
+		$(TEST_OUT)/cxx-virtual-base/test-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-virtual-base/test-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-virtual-base/test-x64.s \
@@ -6026,7 +6038,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base/test-x64 \
 		$(TEST_OUT)/cxx-virtual-base/start-x64.o \
-		$(TEST_OUT)/cxx-virtual-base/test-x64.o
+		$(TEST_OUT)/cxx-virtual-base/test-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-virtual-base/test-x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-virtual-base/test-virtual-x86.s \
@@ -6036,7 +6049,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base/test-virtual-x86 \
 		$(TEST_OUT)/cxx-virtual-base/start-x86.o \
-		$(TEST_OUT)/cxx-virtual-base/test-virtual-x86.o
+		$(TEST_OUT)/cxx-virtual-base/test-virtual-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-virtual-base/test-virtual-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-virtual-base/test-virtual-x64.s \
@@ -6046,12 +6060,13 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base/test-virtual-x64 \
 		$(TEST_OUT)/cxx-virtual-base/start-x64.o \
-		$(TEST_OUT)/cxx-virtual-base/test-virtual-x64.o
+		$(TEST_OUT)/cxx-virtual-base/test-virtual-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-virtual-base/test-virtual-x64
 endif
 	@echo "C++ direct virtual-base layout and dispatch tests completed"
 
-test-cxx-virtual-base-conversion: $(RCXX_TARGET)
+test-cxx-virtual-base-conversion: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-virtual-base-conversion)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-virtual-base-conversion,test,cxx_virtual_base_conversion.cpp)
@@ -6066,7 +6081,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base-conversion/x86 \
 		$(TEST_OUT)/cxx-virtual-base-conversion/start-x86.o \
-		$(TEST_OUT)/cxx-virtual-base-conversion/x86.o
+		$(TEST_OUT)/cxx-virtual-base-conversion/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-virtual-base-conversion/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-virtual-base-conversion/x64.s \
@@ -6078,12 +6094,13 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base-conversion/x64 \
 		$(TEST_OUT)/cxx-virtual-base-conversion/start-x64.o \
-		$(TEST_OUT)/cxx-virtual-base-conversion/x64.o
+		$(TEST_OUT)/cxx-virtual-base-conversion/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-virtual-base-conversion/x64
 endif
 	@echo "C++ virtual-base conversion tests completed"
 
-test-cxx-virtual-base-constructor: $(RCXX_TARGET)
+test-cxx-virtual-base-constructor: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-virtual-base-constructor)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-virtual-base-constructor,test,cxx_virtual_base_constructor.cpp)
@@ -6098,7 +6115,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base-constructor/x86 \
 		$(TEST_OUT)/cxx-virtual-base-constructor/start-x86.o \
-		$(TEST_OUT)/cxx-virtual-base-constructor/x86.o
+		$(TEST_OUT)/cxx-virtual-base-constructor/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-virtual-base-constructor/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-virtual-base-constructor/x64.s \
@@ -6110,12 +6128,13 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base-constructor/x64 \
 		$(TEST_OUT)/cxx-virtual-base-constructor/start-x64.o \
-		$(TEST_OUT)/cxx-virtual-base-constructor/x64.o
+		$(TEST_OUT)/cxx-virtual-base-constructor/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-virtual-base-constructor/x64
 endif
 	@echo "C++ virtual-base constructor tests completed"
 
-test-cxx-constructor-general: $(RCXX_TARGET)
+test-cxx-constructor-general: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constructor-general)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-constructor-general,test,cxx_constructor_general.cpp)
@@ -6130,7 +6149,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constructor-general/x86 \
 		$(TEST_OUT)/cxx-constructor-general/start-x86.o \
-		$(TEST_OUT)/cxx-constructor-general/x86.o
+		$(TEST_OUT)/cxx-constructor-general/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constructor-general/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constructor-general/x64.s \
@@ -6142,12 +6162,13 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constructor-general/x64 \
 		$(TEST_OUT)/cxx-constructor-general/start-x64.o \
-		$(TEST_OUT)/cxx-constructor-general/x64.o
+		$(TEST_OUT)/cxx-constructor-general/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constructor-general/x64
 endif
 	@echo "C++ general constructor-body tests completed"
 
-test-cxx-implicit-copy: $(RCXX_TARGET)
+test-cxx-implicit-copy: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-implicit-copy)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-implicit-copy,test,cxx_implicit_copy.cpp)
@@ -6162,7 +6183,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-implicit-copy/x86 \
 		$(TEST_OUT)/cxx-implicit-copy/start-x86.o \
-		$(TEST_OUT)/cxx-implicit-copy/x86.o
+		$(TEST_OUT)/cxx-implicit-copy/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-implicit-copy/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-implicit-copy/x64.s \
@@ -6174,12 +6196,13 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-implicit-copy/x64 \
 		$(TEST_OUT)/cxx-implicit-copy/start-x64.o \
-		$(TEST_OUT)/cxx-implicit-copy/x64.o
+		$(TEST_OUT)/cxx-implicit-copy/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-implicit-copy/x64
 endif
 	@echo "C++ implicit copy-construction tests completed"
 
-test-cxx-protected-member: $(RCXX_TARGET)
+test-cxx-protected-member: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-protected-member)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-protected-member,test,cxx_protected_member.cpp)
@@ -6194,7 +6217,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-protected-member/x86 \
 		$(TEST_OUT)/cxx-protected-member/start-x86.o \
-		$(TEST_OUT)/cxx-protected-member/x86.o
+		$(TEST_OUT)/cxx-protected-member/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-protected-member/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-protected-member/x64.s \
@@ -6206,7 +6230,8 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-protected-member/x64 \
 		$(TEST_OUT)/cxx-protected-member/start-x64.o \
-		$(TEST_OUT)/cxx-protected-member/x64.o
+		$(TEST_OUT)/cxx-protected-member/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-protected-member/x64
 endif
 	$(call EXPECT_FAILURE,$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c -o $(TEST_OUT)/cxx-protected-member/rejected-x86.ro tests/cxx_protected_member_rejected.cpp,$(TEST_OUT)/cxx-protected-member/rejected-x86.log)
@@ -6217,7 +6242,7 @@ endif
 		$(TEST_OUT)/cxx-protected-member/rejected-x64.log
 	@echo "C++ protected-member access tests completed"
 
-test-cxx-virtual-base-constructor-order: $(RCXX_TARGET)
+test-cxx-virtual-base-constructor-order: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-virtual-base-constructor-order)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-virtual-base-constructor-order,test,cxx_virtual_base_constructor_order.cpp)
@@ -6232,7 +6257,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base-constructor-order/x86 \
 		$(TEST_OUT)/cxx-virtual-base-constructor-order/start-x86.o \
-		$(TEST_OUT)/cxx-virtual-base-constructor-order/x86.o
+		$(TEST_OUT)/cxx-virtual-base-constructor-order/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-virtual-base-constructor-order/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-virtual-base-constructor-order/x64.s \
@@ -6244,12 +6270,13 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-virtual-base-constructor-order/x64 \
 		$(TEST_OUT)/cxx-virtual-base-constructor-order/start-x64.o \
-		$(TEST_OUT)/cxx-virtual-base-constructor-order/x64.o
+		$(TEST_OUT)/cxx-virtual-base-constructor-order/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-virtual-base-constructor-order/x64
 endif
 	@echo "C++ virtual-base construction-order tests completed"
 
-test-cxx-shared-virtual-base: $(RCXX_TARGET)
+test-cxx-shared-virtual-base: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-shared-virtual-base)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-shared-virtual-base,test,cxx_shared_virtual_base.cpp)
@@ -6264,7 +6291,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-shared-virtual-base/test-x86 \
 		$(TEST_OUT)/cxx-shared-virtual-base/start-x86.o \
-		$(TEST_OUT)/cxx-shared-virtual-base/test-x86.o
+		$(TEST_OUT)/cxx-shared-virtual-base/test-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-shared-virtual-base/test-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-shared-virtual-base/test-x64.s \
@@ -6276,12 +6304,13 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-shared-virtual-base/test-x64 \
 		$(TEST_OUT)/cxx-shared-virtual-base/start-x64.o \
-		$(TEST_OUT)/cxx-shared-virtual-base/test-x64.o
+		$(TEST_OUT)/cxx-shared-virtual-base/test-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-shared-virtual-base/test-x64
 endif
 	@echo "C++ shared virtual-base diamond test completed"
 
-test-cxx-shared-virtual-base-method: $(RCXX_TARGET)
+test-cxx-shared-virtual-base-method: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-shared-virtual-base-method)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-shared-virtual-base-method,test,cxx_shared_virtual_base_method.cpp)
@@ -6296,7 +6325,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-shared-virtual-base-method/test-x86 \
 		$(TEST_OUT)/cxx-shared-virtual-base-method/start-x86.o \
-		$(TEST_OUT)/cxx-shared-virtual-base-method/test-x86.o
+		$(TEST_OUT)/cxx-shared-virtual-base-method/test-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-shared-virtual-base-method/test-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-shared-virtual-base-method/test-x64.s \
@@ -6308,7 +6338,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-shared-virtual-base-method/test-x64 \
 		$(TEST_OUT)/cxx-shared-virtual-base-method/start-x64.o \
-		$(TEST_OUT)/cxx-shared-virtual-base-method/test-x64.o
+		$(TEST_OUT)/cxx-shared-virtual-base-method/test-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-shared-virtual-base-method/test-x64
 endif
 	@echo "C++ shared virtual-base member dispatch test completed"
@@ -6349,7 +6380,7 @@ else
 endif
 	@echo "C++ explicit destructor body and lifetime tests completed"
 
-test-cxx-default-destructor: $(RCXX_TARGET)
+test-cxx-default-destructor: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-default-destructor)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-default-destructor,test,cxx_default_destructor.cpp)
@@ -6364,7 +6395,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-default-destructor/x86 \
 		$(TEST_OUT)/cxx-default-destructor/start-x86.o \
-		$(TEST_OUT)/cxx-default-destructor/x86.o
+		$(TEST_OUT)/cxx-default-destructor/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-default-destructor/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-default-destructor/x64.s \
@@ -6376,7 +6408,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-default-destructor/x64 \
 		$(TEST_OUT)/cxx-default-destructor/start-x64.o \
-		$(TEST_OUT)/cxx-default-destructor/x64.o
+		$(TEST_OUT)/cxx-default-destructor/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-default-destructor/x64
 endif
 	@echo "C++ default-constructor destructor lifetime tests completed"
@@ -6417,7 +6450,7 @@ else
 endif
 	@echo "C++ nested member construction and destruction tests completed"
 
-test-cxx-array-destructor: $(RCXX_TARGET)
+test-cxx-array-destructor: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-array-destructor)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-array-destructor,test,cxx_array_destructor.cpp)
@@ -6432,7 +6465,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-array-destructor/x86 \
 		$(TEST_OUT)/cxx-array-destructor/start-x86.o \
-		$(TEST_OUT)/cxx-array-destructor/x86.o
+		$(TEST_OUT)/cxx-array-destructor/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-array-destructor/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-array-destructor/x64.s \
@@ -6444,7 +6478,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-array-destructor/x64 \
 		$(TEST_OUT)/cxx-array-destructor/start-x64.o \
-		$(TEST_OUT)/cxx-array-destructor/x64.o
+		$(TEST_OUT)/cxx-array-destructor/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-array-destructor/x64
 endif
 	@echo "C++ array destructor cookie and reverse-lifetime tests completed"
@@ -7164,7 +7199,7 @@ test-cxx-template-local-classes: $(RCXX_TARGET)
 	$(TEST_OUT)/cxx-template-local-classes/run
 	@echo "RCC++ function-template local class specialization tests completed"
 
-test-cxx-variable-templates-posix: $(RCXX_TARGET)
+test-cxx-variable-templates-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-variable-templates)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-variable-templates/x86.s \
@@ -7176,7 +7211,8 @@ test-cxx-variable-templates-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-variable-templates/x86 \
 		$(TEST_OUT)/cxx-variable-templates/start-x86.o \
-		$(TEST_OUT)/cxx-variable-templates/x86.o
+		$(TEST_OUT)/cxx-variable-templates/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-variable-templates/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-variable-templates/x64.s \
@@ -7188,7 +7224,8 @@ test-cxx-variable-templates-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-variable-templates/x64 \
 		$(TEST_OUT)/cxx-variable-templates/start-x64.o \
-		$(TEST_OUT)/cxx-variable-templates/x64.o
+		$(TEST_OUT)/cxx-variable-templates/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-variable-templates/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++11 -c \
 		-o $(TEST_OUT)/cxx-variable-templates/invalid-x86.ro \
@@ -7456,7 +7493,7 @@ test-cxx-function-template-structural-nontype-posix: $(RCXX_TARGET)
 	$(call CHECK_TEXTS,$(CXX_FUNCTION_TEMPLATE_STRUCTURAL_NONTYPE_CONSTEXPR_CTOR_SYMBOLS),$(TEST_OUT)/cxx-function-template-structural-nontype/x64.s)
 	$(call CXX_VERIFIED_BACKEND_CXX_MATRIX,cxx-function-template-structural-nontype,cxx_function_template_structural_nontype.cpp,102)
 
-test-cxx-function-template-overloads-posix: $(RCXX_TARGET) test-cxx-array-function-bool-reference-invalid
+test-cxx-function-template-overloads-posix: $(RCXX_TARGET) test-cxx-array-function-bool-reference-invalid $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-function-template-overloads)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-function-template-type-pattern)
 	$(call CXX_POSIX_ENTRY_TEST,cxx-function-template-type-pattern,cxx_function_template_type_pattern_partial_order.cpp)
@@ -7671,7 +7708,8 @@ test-cxx-function-template-overloads-posix: $(RCXX_TARGET) test-cxx-array-functi
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-function-template-overloads/x86 \
 		$(TEST_OUT)/cxx-function-template-overloads/start-x86.o \
-		$(TEST_OUT)/cxx-function-template-overloads/x86.o
+		$(TEST_OUT)/cxx-function-template-overloads/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-function-template-overloads/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-function-template-overloads/x64.s \
@@ -7683,7 +7721,8 @@ test-cxx-function-template-overloads-posix: $(RCXX_TARGET) test-cxx-array-functi
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-function-template-overloads/x64 \
 		$(TEST_OUT)/cxx-function-template-overloads/start-x64.o \
-		$(TEST_OUT)/cxx-function-template-overloads/x64.o
+		$(TEST_OUT)/cxx-function-template-overloads/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-function-template-overloads/x64
 	g++ -std=c++20 -Wall -Wextra -Werror -fno-elide-constructors \
 		-o $(TEST_OUT)/cxx-function-template-overloads/gcc-host \
@@ -7945,7 +7984,7 @@ test-cxx-function-template-overloads-posix: $(RCXX_TARGET) test-cxx-array-functi
 	$(GREP) -F -q "select_array_decay_reference_template" $(TEST_OUT)/cxx-function-template-overloads/array-decay-reference-template-invalid-gcc.log
 	@echo "RCC++ function-template overload and expression-deduction tests completed"
 
-test-cxx-function-template-references-posix: $(RCXX_TARGET)
+test-cxx-function-template-references-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-function-template-references)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-function-template-references/x86.s \
@@ -7957,7 +7996,8 @@ test-cxx-function-template-references-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-function-template-references/x86 \
 		$(TEST_OUT)/cxx-function-template-references/start-x86.o \
-		$(TEST_OUT)/cxx-function-template-references/x86.o
+		$(TEST_OUT)/cxx-function-template-references/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-function-template-references/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-function-template-references/x64.s \
@@ -7970,7 +8010,8 @@ test-cxx-function-template-references-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-function-template-references/x64 \
 		$(TEST_OUT)/cxx-function-template-references/start-x64.o \
-		$(TEST_OUT)/cxx-function-template-references/x64.o
+		$(TEST_OUT)/cxx-function-template-references/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-function-template-references/x64
 	! $(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-function-template-references/invalid.ro \
@@ -8050,7 +8091,7 @@ test-cxx-static-reference-temporaries-posix: $(RCXX_TARGET) \
 		$(CXX_HOST_EXCEPTION_RUNTIME) -lstdc++
 	$(TEST_OUT)/cxx-static-reference-temporaries/x64-host
 
-test-cxx-static-reference-retry-posix: $(RCXX_TARGET)
+test-cxx-static-reference-retry-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-static-reference-retry)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-static-reference-retry/x86.s \
@@ -8075,7 +8116,8 @@ test-cxx-static-reference-retry-posix: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-static-reference-retry/x86 \
 		$(TEST_OUT)/cxx-static-reference-retry/x86-start.o \
 		$(TEST_OUT)/cxx-static-reference-retry/x86-guard.o \
-		$(TEST_OUT)/cxx-static-reference-retry/x86.o
+		$(TEST_OUT)/cxx-static-reference-retry/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-static-reference-retry/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-static-reference-retry/x64.s \
@@ -8100,11 +8142,12 @@ test-cxx-static-reference-retry-posix: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-static-reference-retry/x64 \
 		$(TEST_OUT)/cxx-static-reference-retry/x64-start.o \
 		$(TEST_OUT)/cxx-static-reference-retry/x64-guard.o \
-		$(TEST_OUT)/cxx-static-reference-retry/x64.o
+		$(TEST_OUT)/cxx-static-reference-retry/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-static-reference-retry/x64
 	@echo "C++ static reference guard abort and retry execution passed for i686 and AMD64"
 
-test-cxx-static-local-exception-posix: $(RCXX_TARGET)
+test-cxx-static-local-exception-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-static-local-exception)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-static-local-exception/x86.s \
@@ -8148,7 +8191,8 @@ test-cxx-static-local-exception-posix: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-static-local-exception/x86 \
 		$(TEST_OUT)/cxx-static-local-exception/x86-start.o \
 		$(TEST_OUT)/cxx-static-local-exception/x86-runtime.o \
-		$(TEST_OUT)/cxx-static-local-exception/x86-run.o
+		$(TEST_OUT)/cxx-static-local-exception/x86-run.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-static-local-exception/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-static-local-exception/x64.s \
@@ -8192,7 +8236,8 @@ test-cxx-static-local-exception-posix: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-static-local-exception/x64 \
 		$(TEST_OUT)/cxx-static-local-exception/x64-start.o \
 		$(TEST_OUT)/cxx-static-local-exception/x64-runtime.o \
-		$(TEST_OUT)/cxx-static-local-exception/x64-run.o
+		$(TEST_OUT)/cxx-static-local-exception/x64-run.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-static-local-exception/x64
 	@echo "C++ static exception retry/finalization and local-exec TLS runtime/relocations passed for i686 and AMD64"
 
@@ -8633,7 +8678,7 @@ test-cxx-member-pointer-functions-posix: $(RCXX_TARGET)
 	$(GREP) -F -q "overloaded member-function address requires a member-pointer target type" $(TEST_OUT)/cxx-member-pointer-functions/overload-invalid-x64.log
 	@echo "C++ member-function pointer ABI calls passed for i686 and AMD64"
 
-test-cxx-constraints-posix: $(RCXX_TARGET)
+test-cxx-constraints-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constraints)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constraints/x86.s \
@@ -8645,7 +8690,8 @@ test-cxx-constraints-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constraints/x86 \
 		$(TEST_OUT)/cxx-constraints/start-x86.o \
-		$(TEST_OUT)/cxx-constraints/x86.o
+		$(TEST_OUT)/cxx-constraints/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constraints/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constraints/x64.s \
@@ -8657,7 +8703,8 @@ test-cxx-constraints-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constraints/x64 \
 		$(TEST_OUT)/cxx-constraints/start-x64.o \
-		$(TEST_OUT)/cxx-constraints/x64.o
+		$(TEST_OUT)/cxx-constraints/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constraints/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-constraints/invalid-x86.ro \
@@ -8756,7 +8803,7 @@ test-cxx-friend-requires-forms-posix: $(RCXX_TARGET)
 	$(GREP) -F -q "ambiguous" $(TEST_OUT)/cxx-friend-new-expression/kind-mismatch-gcc.log
 	@echo "RCC++ friend requires-expression form matching tests completed"
 
-test-cxx-named-concepts-posix: $(RCXX_TARGET)
+test-cxx-named-concepts-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-named-concepts)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-named-concept-defaults)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-named-concepts/nested)
@@ -8775,7 +8822,8 @@ test-cxx-named-concepts-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-named-concepts/x86 \
 		$(TEST_OUT)/cxx-named-concepts/start-x86.o \
-		$(TEST_OUT)/cxx-named-concepts/x86.o
+		$(TEST_OUT)/cxx-named-concepts/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-named-concepts/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-named-concepts/x64.s \
@@ -8787,7 +8835,8 @@ test-cxx-named-concepts-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-named-concepts/x64 \
 		$(TEST_OUT)/cxx-named-concepts/start-x64.o \
-		$(TEST_OUT)/cxx-named-concepts/x64.o
+		$(TEST_OUT)/cxx-named-concepts/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-named-concepts/x64
 	$(call CXX_POSIX_ENTRY_TEST,cxx-named-concepts/nested,cxx_nested_concept_requirement.cpp)
 	$(call CXX_POSIX_ENTRY_TEST,cxx-named-concepts/ordering,cxx_concept_ordering.cpp)
@@ -8843,7 +8892,7 @@ test-cxx-named-concepts-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-named-concepts/invalid-x64.log
 	@echo "RCC++ bounded named concept tests completed"
 
-test-cxx-alias-templates-posix: $(RCXX_TARGET)
+test-cxx-alias-templates-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-alias-templates)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-alias-templates/x86.s \
@@ -8855,7 +8904,8 @@ test-cxx-alias-templates-posix: $(RCXX_TARGET)
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-alias-templates/x86 \
 		$(TEST_OUT)/cxx-alias-templates/start-x86.o \
-		$(TEST_OUT)/cxx-alias-templates/x86.o
+		$(TEST_OUT)/cxx-alias-templates/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-alias-templates/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-alias-templates/x64.s \
@@ -8867,7 +8917,8 @@ test-cxx-alias-templates-posix: $(RCXX_TARGET)
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-alias-templates/x64 \
 		$(TEST_OUT)/cxx-alias-templates/start-x64.o \
-		$(TEST_OUT)/cxx-alias-templates/x64.o
+		$(TEST_OUT)/cxx-alias-templates/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-alias-templates/x64
 	$(call MKDIR_P,$(TEST_OUT)/cxx-alias-template-template-pack)
 	$(call CXX_POSIX_ENTRY_TEST,cxx-alias-template-template-pack,cxx_alias_template_template_pack.cpp)
@@ -11317,7 +11368,7 @@ test-cxx-member-pointer-functions-invalid: $(RCXX_TARGET)
 	$(GREP) -F -q "invalid pointer-to-member conversion in initialization" $(TEST_OUT)/cxx-member-pointer-functions/qualifier-invalid-x64.log
 	$(GREP) -F -q "member-function pointer receiver does not satisfy the method ref-qualifier" $(TEST_OUT)/cxx-member-pointer-functions/qualifier-invalid-x64.log
 
-test-cxx-class-template-methods-posix: $(RCXX_TARGET) test-cxx-class-template-conversion-abi
+test-cxx-class-template-methods-posix: $(RCXX_TARGET) test-cxx-class-template-conversion-abi $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-template-methods)
 	$(CC) -x c++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only \
 		tests/cxx_class_template_methods.cpp
@@ -11331,7 +11382,8 @@ test-cxx-class-template-methods-posix: $(RCXX_TARGET) test-cxx-class-template-co
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-methods/x86 \
 		$(TEST_OUT)/cxx-class-template-methods/start-x86.o \
-		$(TEST_OUT)/cxx-class-template-methods/x86.o
+		$(TEST_OUT)/cxx-class-template-methods/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-class-template-methods/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-methods/x64.s \
@@ -11343,7 +11395,8 @@ test-cxx-class-template-methods-posix: $(RCXX_TARGET) test-cxx-class-template-co
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-methods/x64 \
 		$(TEST_OUT)/cxx-class-template-methods/start-x64.o \
-		$(TEST_OUT)/cxx-class-template-methods/x64.o
+		$(TEST_OUT)/cxx-class-template-methods/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-class-template-methods/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-class-template-methods/x86-o2.s \
@@ -11355,7 +11408,8 @@ test-cxx-class-template-methods-posix: $(RCXX_TARGET) test-cxx-class-template-co
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-methods/x86-o2 \
 		$(TEST_OUT)/cxx-class-template-methods/start-x86-o2.o \
-		$(TEST_OUT)/cxx-class-template-methods/x86-o2.o
+		$(TEST_OUT)/cxx-class-template-methods/x86-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-class-template-methods/x86-o2
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-class-template-methods/x64-o2.s \
@@ -11365,7 +11419,7 @@ test-cxx-class-template-methods-posix: $(RCXX_TARGET) test-cxx-class-template-co
 	$(TEST_OUT)/cxx-class-template-methods/x64-o2
 	@echo "RCC++ substituted class-template member and constructor test completed"
 
-test-cxx-class-template-specialization-posix: $(RCXX_TARGET)
+test-cxx-class-template-specialization-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-template-specialization)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-specialization/x86.s \
@@ -11377,7 +11431,8 @@ test-cxx-class-template-specialization-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-specialization/x86 \
 		$(TEST_OUT)/cxx-class-template-specialization/start-x86.o \
-		$(TEST_OUT)/cxx-class-template-specialization/x86.o
+		$(TEST_OUT)/cxx-class-template-specialization/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-class-template-specialization/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-specialization/x64.s \
@@ -11389,7 +11444,8 @@ test-cxx-class-template-specialization-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-specialization/x64 \
 		$(TEST_OUT)/cxx-class-template-specialization/start-x64.o \
-		$(TEST_OUT)/cxx-class-template-specialization/x64.o
+		$(TEST_OUT)/cxx-class-template-specialization/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-class-template-specialization/x64
 	@echo "RCC++ ordered class-template specialization test completed"
 
@@ -11877,7 +11933,7 @@ test-cxx-class-template-specialization-partial-order-invalid: test-cxx-class-tem
 test-cxx-class-template-specialization-constraint-invalid: test-cxx-class-template-specialization-constraint-invalid-posix
 endif
 
-test-cxx-class-template-non-type-posix: $(RCXX_TARGET)
+test-cxx-class-template-non-type-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-template-non-type)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-non-type/x86.s \
@@ -11889,7 +11945,8 @@ test-cxx-class-template-non-type-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-non-type/x86 \
 		$(TEST_OUT)/cxx-class-template-non-type/start-x86.o \
-		$(TEST_OUT)/cxx-class-template-non-type/x86.o
+		$(TEST_OUT)/cxx-class-template-non-type/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-class-template-non-type/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-non-type/x64.s \
@@ -11901,11 +11958,12 @@ test-cxx-class-template-non-type-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-non-type/x64 \
 		$(TEST_OUT)/cxx-class-template-non-type/start-x64.o \
-		$(TEST_OUT)/cxx-class-template-non-type/x64.o
+		$(TEST_OUT)/cxx-class-template-non-type/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-class-template-non-type/x64
 	@echo "RCC++ class non-type template test completed"
 
-test-cxx-operator-overload-posix: $(RCXX_TARGET)
+test-cxx-operator-overload-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-operator-overload)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-operator-overload/x86.s \
@@ -11917,7 +11975,8 @@ test-cxx-operator-overload-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-operator-overload/x86 \
 		$(TEST_OUT)/cxx-operator-overload/start-x86.o \
-		$(TEST_OUT)/cxx-operator-overload/x86.o
+		$(TEST_OUT)/cxx-operator-overload/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-operator-overload/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-operator-overload/x64.s \
@@ -11929,11 +11988,12 @@ test-cxx-operator-overload-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-operator-overload/x64 \
 		$(TEST_OUT)/cxx-operator-overload/start-x64.o \
-		$(TEST_OUT)/cxx-operator-overload/x64.o
+		$(TEST_OUT)/cxx-operator-overload/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-operator-overload/x64
 	@echo "RCC++ member operator overload test completed"
 
-test-cxx-member-operator-forms-posix: $(RCXX_TARGET)
+test-cxx-member-operator-forms-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-member-operator-forms)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-member-operator-forms/x86.s \
@@ -11945,7 +12005,8 @@ test-cxx-member-operator-forms-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-member-operator-forms/x86 \
 		$(TEST_OUT)/cxx-member-operator-forms/start-x86.o \
-		$(TEST_OUT)/cxx-member-operator-forms/x86.o
+		$(TEST_OUT)/cxx-member-operator-forms/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-member-operator-forms/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-member-operator-forms/x64.s \
@@ -11957,11 +12018,12 @@ test-cxx-member-operator-forms-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-member-operator-forms/x64 \
 		$(TEST_OUT)/cxx-member-operator-forms/start-x64.o \
-		$(TEST_OUT)/cxx-member-operator-forms/x64.o
+		$(TEST_OUT)/cxx-member-operator-forms/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-member-operator-forms/x64
 	@echo "RCC++ unary, subscript, and call operator tests completed"
 
-test-cxx-assignment-operator-posix: $(RCXX_TARGET)
+test-cxx-assignment-operator-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-assignment-operator)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-assignment-operator/x86.s \
@@ -11973,7 +12035,8 @@ test-cxx-assignment-operator-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-assignment-operator/x86 \
 		$(TEST_OUT)/cxx-assignment-operator/start-x86.o \
-		$(TEST_OUT)/cxx-assignment-operator/x86.o
+		$(TEST_OUT)/cxx-assignment-operator/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-assignment-operator/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-assignment-operator/x64.s \
@@ -11985,7 +12048,8 @@ test-cxx-assignment-operator-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-assignment-operator/x64 \
 		$(TEST_OUT)/cxx-assignment-operator/start-x64.o \
-		$(TEST_OUT)/cxx-assignment-operator/x64.o
+		$(TEST_OUT)/cxx-assignment-operator/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-assignment-operator/x64
 	@echo "RCC++ assignment operator tests completed"
 
@@ -12018,7 +12082,7 @@ test-cxx-member-operator-forms: test-cxx-member-operator-forms-posix
 test-cxx-assignment-operator: test-cxx-assignment-operator-posix
 endif
 
-test-cxx-lambda-posix: $(RCXX_TARGET)
+test-cxx-lambda-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-lambda)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-lambda/x86.s tests/cxx_lambda.cpp
@@ -12028,7 +12092,8 @@ test-cxx-lambda-posix: $(RCXX_TARGET)
 		tests/cxx_member_methods_i686_start.s
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-lambda/x86 \
-		$(TEST_OUT)/cxx-lambda/start-x86.o $(TEST_OUT)/cxx-lambda/x86.o
+		$(TEST_OUT)/cxx-lambda/start-x86.o $(TEST_OUT)/cxx-lambda/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-lambda/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-lambda/x64.s tests/cxx_lambda.cpp
@@ -12038,7 +12103,8 @@ test-cxx-lambda-posix: $(RCXX_TARGET)
 		tests/cxx_member_methods_x64_start.s
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-lambda/x64 \
-		$(TEST_OUT)/cxx-lambda/start-x64.o $(TEST_OUT)/cxx-lambda/x64.o
+		$(TEST_OUT)/cxx-lambda/start-x64.o $(TEST_OUT)/cxx-lambda/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-lambda/x64
 	@echo "RCC++ lambda capture tests completed"
 
@@ -12100,7 +12166,7 @@ endif
 		$(TEST_OUT)/cxx-lambda-init-capture-invalid/x64.log
 	@echo "RCC++ reference lambda init-capture diagnostics completed"
 
-test-cxx-structured-bindings-posix: $(RCXX_TARGET)
+test-cxx-structured-bindings-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-structured-bindings)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-structured-bindings/x86.s \
@@ -12112,7 +12178,8 @@ test-cxx-structured-bindings-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-structured-bindings/x86 \
 		$(TEST_OUT)/cxx-structured-bindings/start-x86.o \
-		$(TEST_OUT)/cxx-structured-bindings/x86.o
+		$(TEST_OUT)/cxx-structured-bindings/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-structured-bindings/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-structured-bindings/x64.s \
@@ -12124,7 +12191,8 @@ test-cxx-structured-bindings-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-structured-bindings/x64 \
 		$(TEST_OUT)/cxx-structured-bindings/start-x64.o \
-		$(TEST_OUT)/cxx-structured-bindings/x64.o
+		$(TEST_OUT)/cxx-structured-bindings/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-structured-bindings/x64
 	@echo "RCC++ structured binding tests completed"
 
@@ -12157,7 +12225,7 @@ endif
 		$(TEST_OUT)/cxx-structured-bindings-invalid/x64.log
 	@echo "RCC++ structured binding diagnostics completed"
 
-test-cxx-alignas-posix: $(RCXX_TARGET)
+test-cxx-alignas-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-alignas)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-alignas/x86.s tests/cxx_alignas.cpp
@@ -12167,7 +12235,8 @@ test-cxx-alignas-posix: $(RCXX_TARGET)
 		tests/cxx_member_methods_i686_start.s
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-alignas/x86 \
-		$(TEST_OUT)/cxx-alignas/start-x86.o $(TEST_OUT)/cxx-alignas/x86.o
+		$(TEST_OUT)/cxx-alignas/start-x86.o $(TEST_OUT)/cxx-alignas/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-alignas/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-alignas/x64.s tests/cxx_alignas.cpp
@@ -12177,7 +12246,8 @@ test-cxx-alignas-posix: $(RCXX_TARGET)
 		tests/cxx_member_methods_x64_start.s
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-alignas/x64 \
-		$(TEST_OUT)/cxx-alignas/start-x64.o $(TEST_OUT)/cxx-alignas/x64.o
+		$(TEST_OUT)/cxx-alignas/start-x64.o $(TEST_OUT)/cxx-alignas/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-alignas/x64
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
@@ -12261,7 +12331,7 @@ endif
 		$(TEST_OUT)/cxx-alignas-invalid/dependent-sizeof/x64.log
 	@echo "RCC++ alignas diagnostics completed"
 
-test-cxx-constinit-posix: $(RCXX_TARGET)
+test-cxx-constinit-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constinit)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constinit/x86.s tests/cxx_constinit.cpp
@@ -12272,7 +12342,8 @@ test-cxx-constinit-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constinit/x86 \
 		$(TEST_OUT)/cxx-constinit/start-x86.o \
-		$(TEST_OUT)/cxx-constinit/x86.o
+		$(TEST_OUT)/cxx-constinit/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constinit/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constinit/x64.s tests/cxx_constinit.cpp
@@ -12283,7 +12354,8 @@ test-cxx-constinit-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constinit/x64 \
 		$(TEST_OUT)/cxx-constinit/start-x64.o \
-		$(TEST_OUT)/cxx-constinit/x64.o
+		$(TEST_OUT)/cxx-constinit/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constinit/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-constinit/tls-x86.ro tests/cxx_constinit_tls.cpp
@@ -12342,7 +12414,7 @@ endif
 		$(TEST_OUT)/cxx-constinit-invalid/function-x64.log
 	@echo "RCC++ constinit diagnostics completed"
 
-test-cxx-using-enum-posix: $(RCXX_TARGET)
+test-cxx-using-enum-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-using-enum)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-using-enum/x86.s tests/cxx_using_enum.cpp
@@ -12353,7 +12425,8 @@ test-cxx-using-enum-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-using-enum/x86 \
 		$(TEST_OUT)/cxx-using-enum/start-x86.o \
-		$(TEST_OUT)/cxx-using-enum/x86.o
+		$(TEST_OUT)/cxx-using-enum/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-using-enum/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-using-enum/x64.s tests/cxx_using_enum.cpp
@@ -12364,7 +12437,8 @@ test-cxx-using-enum-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-using-enum/x64 \
 		$(TEST_OUT)/cxx-using-enum/start-x64.o \
-		$(TEST_OUT)/cxx-using-enum/x64.o
+		$(TEST_OUT)/cxx-using-enum/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-using-enum/x64
 	@echo "RCC++ using enum execution tests completed"
 
@@ -12393,7 +12467,7 @@ endif
 		$(TEST_OUT)/cxx-using-enum-invalid/x64.log
 	@echo "RCC++ using enum diagnostics completed"
 
-test-cxx-template-template-posix: $(RCXX_TARGET)
+test-cxx-template-template-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-template-template)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-template/x86.s \
@@ -12405,7 +12479,8 @@ test-cxx-template-template-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-template/x86 \
 		$(TEST_OUT)/cxx-template-template/start-x86.o \
-		$(TEST_OUT)/cxx-template-template/x86.o
+		$(TEST_OUT)/cxx-template-template/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-template-template/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-template/x64.s \
@@ -12417,7 +12492,8 @@ test-cxx-template-template-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-template/x64 \
 		$(TEST_OUT)/cxx-template-template/start-x64.o \
-		$(TEST_OUT)/cxx-template-template/x64.o
+		$(TEST_OUT)/cxx-template-template/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-template-template/x64
 	$(call MKDIR_P,$(TEST_OUT)/cxx-template-template-nested-signatures)
 	$(call CXX_POSIX_ENTRY_TEST,cxx-template-template-nested-signatures,cxx_template_template_nested_signatures.cpp)
@@ -12558,6 +12634,7 @@ endif
 	@echo "RCC++ dependent template-template value diagnostics completed"
 
 test-cxx-conversion-operator-posix: $(RCXX_TARGET) \
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	test-cxx-conversion-reference-ranking-ambiguous \
 	test-cxx-conversion-distinct-user-sequences
 	$(call MKDIR_P,$(TEST_OUT)/cxx-conversion-operator)
@@ -12582,7 +12659,8 @@ test-cxx-conversion-operator-posix: $(RCXX_TARGET) \
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-conversion-operator/x86 \
 		$(TEST_OUT)/cxx-conversion-operator/start-x86.o \
-		$(TEST_OUT)/cxx-conversion-operator/x86.o
+		$(TEST_OUT)/cxx-conversion-operator/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-conversion-operator/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-conversion-operator/x64.s \
@@ -12594,7 +12672,8 @@ test-cxx-conversion-operator-posix: $(RCXX_TARGET) \
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-conversion-operator/x64 \
 		$(TEST_OUT)/cxx-conversion-operator/start-x64.o \
-		$(TEST_OUT)/cxx-conversion-operator/x64.o
+		$(TEST_OUT)/cxx-conversion-operator/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-conversion-operator/x64
 	g++ -std=c++20 -Wall -Wextra -Werror \
 		-o $(TEST_OUT)/cxx-conversion-operator/gcc-host \
@@ -12979,7 +13058,7 @@ test-cxx-class-template-member-function-templates-posix: $(RCXX_TARGET)
 	$(call ASSERT_ABSENT,$(TEST_OUT)/cxx-conversion-operator/inherited-result-x64.ro)
 	@echo "RCC++ user-defined conversion operator tests completed"
 
-test-cxx-nonmember-operator-posix: $(RCXX_TARGET)
+test-cxx-nonmember-operator-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-nonmember-operator)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-nonmember-operator/x86.s \
@@ -12991,7 +13070,8 @@ test-cxx-nonmember-operator-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-nonmember-operator/x86 \
 		$(TEST_OUT)/cxx-nonmember-operator/start-x86.o \
-		$(TEST_OUT)/cxx-nonmember-operator/x86.o
+		$(TEST_OUT)/cxx-nonmember-operator/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-nonmember-operator/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-nonmember-operator/x64.s \
@@ -13003,11 +13083,12 @@ test-cxx-nonmember-operator-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-nonmember-operator/x64 \
 		$(TEST_OUT)/cxx-nonmember-operator/start-x64.o \
-		$(TEST_OUT)/cxx-nonmember-operator/x64.o
+		$(TEST_OUT)/cxx-nonmember-operator/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-nonmember-operator/x64
 	@echo "RCC++ non-member operator tests completed"
 
-test-cxx-spaceship-posix: $(RCXX_TARGET)
+test-cxx-spaceship-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-spaceship)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-builtin-comparison-conversions)
 	$(call CXX_POSIX_ENTRY_TEST,cxx-builtin-comparison-conversions,cxx_builtin_comparison_conversions.cpp)
@@ -13026,7 +13107,8 @@ test-cxx-spaceship-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-spaceship/x86 \
 		$(TEST_OUT)/cxx-spaceship/start-x86.o \
-		$(TEST_OUT)/cxx-spaceship/x86.o
+		$(TEST_OUT)/cxx-spaceship/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-spaceship/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-spaceship/x64.s tests/cxx_spaceship.cpp
@@ -13037,7 +13119,8 @@ test-cxx-spaceship-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-spaceship/x64 \
 		$(TEST_OUT)/cxx-spaceship/start-x64.o \
-		$(TEST_OUT)/cxx-spaceship/x64.o
+		$(TEST_OUT)/cxx-spaceship/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-spaceship/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
@@ -13083,7 +13166,7 @@ test-cxx-spaceship-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-spaceship/stale-template-x64.log
 	@echo "C++20 user-defined spaceship operator tests completed"
 
-test-cxx-final-posix: $(RCXX_TARGET)
+test-cxx-final-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-final)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-final/x86.s tests/cxx_final.cpp
@@ -13093,7 +13176,8 @@ test-cxx-final-posix: $(RCXX_TARGET)
 		tests/cxx_member_methods_i686_start.s
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-final/x86 \
-		$(TEST_OUT)/cxx-final/start-x86.o $(TEST_OUT)/cxx-final/x86.o
+		$(TEST_OUT)/cxx-final/start-x86.o $(TEST_OUT)/cxx-final/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-final/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-final/x64.s tests/cxx_final.cpp
@@ -13103,7 +13187,8 @@ test-cxx-final-posix: $(RCXX_TARGET)
 		tests/cxx_member_methods_x64_start.s
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-final/x64 \
-		$(TEST_OUT)/cxx-final/start-x64.o $(TEST_OUT)/cxx-final/x64.o
+		$(TEST_OUT)/cxx-final/start-x64.o $(TEST_OUT)/cxx-final/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-final/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-final/invalid-x86.ro tests/cxx_final_invalid.cpp \
@@ -13145,7 +13230,7 @@ test-cxx-override-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-override/invalid-x64.log
 	@echo "C++ override and final method semantics tests completed"
 
-test-cxx-conditional-explicit-posix: $(RCXX_TARGET)
+test-cxx-conditional-explicit-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-conditional-explicit)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -o $(TEST_OUT)/cxx-conditional-explicit/gcc-host tests/cxx_conditional_explicit.cpp
 	$(TEST_OUT)/cxx-conditional-explicit/gcc-host
@@ -13159,7 +13244,8 @@ test-cxx-conditional-explicit-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-conditional-explicit/x86 \
 		$(TEST_OUT)/cxx-conditional-explicit/start-x86.o \
-		$(TEST_OUT)/cxx-conditional-explicit/x86.o
+		$(TEST_OUT)/cxx-conditional-explicit/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-conditional-explicit/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-conditional-explicit/x64.s \
@@ -13171,7 +13257,8 @@ test-cxx-conditional-explicit-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-conditional-explicit/x64 \
 		$(TEST_OUT)/cxx-conditional-explicit/start-x64.o \
-		$(TEST_OUT)/cxx-conditional-explicit/x64.o
+		$(TEST_OUT)/cxx-conditional-explicit/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-conditional-explicit/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++17 -c \
 		-o $(TEST_OUT)/cxx-conditional-explicit/old-x86.ro \
@@ -13217,7 +13304,7 @@ test-cxx-conditional-explicit-posix: $(RCXX_TARGET)
 	$(GREP) -F -q "incompatible types in initialization" $(TEST_OUT)/cxx-conditional-explicit/conversion-invalid-x64.log
 	@echo "C++20 conditional explicit tests completed"
 
-test-cxx-class-template-deduction-posix: $(RCXX_TARGET)
+test-cxx-class-template-deduction-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-template-deduction)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++17 -S \
 		-o $(TEST_OUT)/cxx-class-template-deduction/x86.s \
@@ -13229,7 +13316,8 @@ test-cxx-class-template-deduction-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-deduction/x86 \
 		$(TEST_OUT)/cxx-class-template-deduction/start-x86.o \
-		$(TEST_OUT)/cxx-class-template-deduction/x86.o
+		$(TEST_OUT)/cxx-class-template-deduction/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-class-template-deduction/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-deduction/x64.s \
@@ -13241,7 +13329,8 @@ test-cxx-class-template-deduction-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-deduction/x64 \
 		$(TEST_OUT)/cxx-class-template-deduction/start-x64.o \
-		$(TEST_OUT)/cxx-class-template-deduction/x64.o
+		$(TEST_OUT)/cxx-class-template-deduction/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-class-template-deduction/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++14 -c \
 		-o $(TEST_OUT)/cxx-class-template-deduction/old-x86.ro \
@@ -13293,7 +13382,7 @@ test-cxx-class-template-deduction-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-class-template-deduction/aggregate-old-x64.log
 	@echo "C++17 class template argument deduction tests completed"
 
-test-cxx-pure-virtual-posix: $(RCXX_TARGET)
+test-cxx-pure-virtual-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-pure-virtual)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-pure-virtual/x86.s tests/cxx_pure_virtual.cpp
@@ -13304,7 +13393,8 @@ test-cxx-pure-virtual-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-pure-virtual/x86 \
 		$(TEST_OUT)/cxx-pure-virtual/start-x86.o \
-		$(TEST_OUT)/cxx-pure-virtual/x86.o
+		$(TEST_OUT)/cxx-pure-virtual/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-pure-virtual/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-pure-virtual/x64.s tests/cxx_pure_virtual.cpp
@@ -13315,7 +13405,8 @@ test-cxx-pure-virtual-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-pure-virtual/x64 \
 		$(TEST_OUT)/cxx-pure-virtual/start-x64.o \
-		$(TEST_OUT)/cxx-pure-virtual/x64.o
+		$(TEST_OUT)/cxx-pure-virtual/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-pure-virtual/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-pure-virtual/invalid-x86.ro \
@@ -14823,7 +14914,7 @@ else
 test-cxx-auto-non-type-template: test-cxx-auto-non-type-template-posix
 endif
 
-test-cxx-auto-non-type-template-posix: $(RCXX_TARGET)
+test-cxx-auto-non-type-template-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-auto-non-type-template)
 	$(CLANG) -x c++ -std=c++20 -Wall -Wextra -Werror -pedantic-errors \
 		-fsyntax-only tests/cxx_auto_non_type_template.cpp
@@ -14961,7 +15052,8 @@ test-cxx-auto-non-type-template-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-auto-non-type-template/x86 \
 		$(TEST_OUT)/cxx-auto-non-type-template/start-x86.o \
-		$(TEST_OUT)/cxx-auto-non-type-template/x86.o
+		$(TEST_OUT)/cxx-auto-non-type-template/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-auto-non-type-template/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-auto-non-type-template/x64.s \
@@ -15028,7 +15120,8 @@ test-cxx-auto-non-type-template-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-auto-non-type-template/x64 \
 		$(TEST_OUT)/cxx-auto-non-type-template/start-x64.o \
-		$(TEST_OUT)/cxx-auto-non-type-template/x64.o
+		$(TEST_OUT)/cxx-auto-non-type-template/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-auto-non-type-template/x64
 	@echo "C++ auto non-type template tests completed"
 
@@ -15068,7 +15161,7 @@ test-cxx-range-for-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-range-for/invalid.log
 	@echo "C++ array-lvalue range-for tests completed"
 
-test-cxx-iterator-range-for-posix: $(RCXX_TARGET)
+test-cxx-iterator-range-for-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-iterator-range-for)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-iterator-range-for/x86.s \
@@ -15080,7 +15173,8 @@ test-cxx-iterator-range-for-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-iterator-range-for/x86 \
 		$(TEST_OUT)/cxx-iterator-range-for/start-x86.o \
-		$(TEST_OUT)/cxx-iterator-range-for/x86.o
+		$(TEST_OUT)/cxx-iterator-range-for/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-iterator-range-for/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-iterator-range-for/x64.s \
@@ -15092,7 +15186,8 @@ test-cxx-iterator-range-for-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-iterator-range-for/x64 \
 		$(TEST_OUT)/cxx-iterator-range-for/start-x64.o \
-		$(TEST_OUT)/cxx-iterator-range-for/x64.o
+		$(TEST_OUT)/cxx-iterator-range-for/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-iterator-range-for/x64
 	@if $(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-iterator-range-for/invalid.ro \
@@ -15104,7 +15199,7 @@ test-cxx-iterator-range-for-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-iterator-range-for/invalid.log
 	@echo "C++ bounded iterator range-for tests completed"
 
-test-cxx-operator-arrow-posix: $(RCXX_TARGET)
+test-cxx-operator-arrow-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-operator-arrow)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -o \
 		$(TEST_OUT)/cxx-operator-arrow/gcc-oracle \
@@ -15120,7 +15215,8 @@ test-cxx-operator-arrow-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-operator-arrow/x86 \
 		$(TEST_OUT)/cxx-operator-arrow/start-x86.o \
-		$(TEST_OUT)/cxx-operator-arrow/x86.o
+		$(TEST_OUT)/cxx-operator-arrow/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-operator-arrow/x86
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-operator-arrow/x86-o2.s \
@@ -15137,7 +15233,8 @@ test-cxx-operator-arrow-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-operator-arrow/x64 \
 		$(TEST_OUT)/cxx-operator-arrow/start-x64.o \
-		$(TEST_OUT)/cxx-operator-arrow/x64.o
+		$(TEST_OUT)/cxx-operator-arrow/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-operator-arrow/x64
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-operator-arrow/x64-o2.s \
@@ -15147,7 +15244,8 @@ test-cxx-operator-arrow-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-operator-arrow/x64-o2 \
 		$(TEST_OUT)/cxx-operator-arrow/start-x64.o \
-		$(TEST_OUT)/cxx-operator-arrow/x64-o2.o
+		$(TEST_OUT)/cxx-operator-arrow/x64-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-operator-arrow/x64-o2
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
 		-DTEST_VERIFIED_ARROW_SINGLE -O2 -fverified-backend -v -c \
@@ -15314,7 +15412,7 @@ test-cxx-operator-arrow-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-operator-arrow/invalid-chain-x64.log
 	@echo "C++ overloaded operator-> tests completed"
 
-test-cxx-requires-expression-posix: $(RCXX_TARGET)
+test-cxx-requires-expression-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-requires-expression)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-requires-expression/x86.s \
@@ -15326,7 +15424,8 @@ test-cxx-requires-expression-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-requires-expression/x86 \
 		$(TEST_OUT)/cxx-requires-expression/start-x86.o \
-		$(TEST_OUT)/cxx-requires-expression/x86.o
+		$(TEST_OUT)/cxx-requires-expression/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-requires-expression/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-requires-expression/x64.s \
@@ -15338,7 +15437,8 @@ test-cxx-requires-expression-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-requires-expression/x64 \
 		$(TEST_OUT)/cxx-requires-expression/start-x64.o \
-		$(TEST_OUT)/cxx-requires-expression/x64.o
+		$(TEST_OUT)/cxx-requires-expression/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-requires-expression/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-requires-expression/invalid-x86.ro \
@@ -15362,7 +15462,7 @@ test-cxx-requires-expression-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-requires-expression/invalid-x64.log
 	@echo "C++20 bounded requires-expression and return-constraint tests completed"
 
-test-cxx-requires-type-posix: $(RCXX_TARGET)
+test-cxx-requires-type-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-requires-type)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-requires-type/x86.s \
@@ -15374,7 +15474,8 @@ test-cxx-requires-type-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-requires-type/x86 \
 		$(TEST_OUT)/cxx-requires-type/start-x86.o \
-		$(TEST_OUT)/cxx-requires-type/x86.o
+		$(TEST_OUT)/cxx-requires-type/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-requires-type/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-requires-type/x64.s \
@@ -15386,7 +15487,8 @@ test-cxx-requires-type-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-requires-type/x64 \
 		$(TEST_OUT)/cxx-requires-type/start-x64.o \
-		$(TEST_OUT)/cxx-requires-type/x64.o
+		$(TEST_OUT)/cxx-requires-type/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-requires-type/x64
 	$(call MKDIR_P,$(TEST_OUT)/cxx-requires-type/nested-standard)
 	$(call CXX_POSIX_ENTRY_TEST,cxx-requires-type/nested-standard,cxx_requires_nested_type_standard.cpp)
@@ -15394,7 +15496,7 @@ test-cxx-requires-type-posix: $(RCXX_TARGET)
 		tests/cxx_requires_nested_type_standard.cpp
 	@echo "C++20 requires-expression type requirement tests completed"
 
-test-cxx-inline-variables-posix: $(RCXX_TARGET)
+test-cxx-inline-variables-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-inline-variables)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-inline-variables/x86.s \
@@ -15406,7 +15508,8 @@ test-cxx-inline-variables-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-inline-variables/x86 \
 		$(TEST_OUT)/cxx-inline-variables/start-x86.o \
-		$(TEST_OUT)/cxx-inline-variables/x86.o
+		$(TEST_OUT)/cxx-inline-variables/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-inline-variables/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-inline-variables/x64.s \
@@ -15418,11 +15521,12 @@ test-cxx-inline-variables-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-inline-variables/x64 \
 		$(TEST_OUT)/cxx-inline-variables/start-x64.o \
-		$(TEST_OUT)/cxx-inline-variables/x64.o
+		$(TEST_OUT)/cxx-inline-variables/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-inline-variables/x64
 	@echo "C++ inline variable tests completed"
 
-test-cxx-inline-namespace-posix: $(RCXX_TARGET)
+test-cxx-inline-namespace-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-inline-namespace)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-inline-namespace/x86.s \
@@ -15434,7 +15538,8 @@ test-cxx-inline-namespace-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-inline-namespace/x86 \
 		$(TEST_OUT)/cxx-inline-namespace/start-x86.o \
-		$(TEST_OUT)/cxx-inline-namespace/x86.o
+		$(TEST_OUT)/cxx-inline-namespace/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-inline-namespace/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-inline-namespace/x64.s \
@@ -15446,11 +15551,12 @@ test-cxx-inline-namespace-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-inline-namespace/x64 \
 		$(TEST_OUT)/cxx-inline-namespace/start-x64.o \
-		$(TEST_OUT)/cxx-inline-namespace/x64.o
+		$(TEST_OUT)/cxx-inline-namespace/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-inline-namespace/x64
 	@echo "C++ inline namespace tests completed"
 
-test-cxx-nested-namespace-posix: $(RCXX_TARGET)
+test-cxx-nested-namespace-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-nested-namespace)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-nested-namespace/x86.s \
@@ -15462,7 +15568,8 @@ test-cxx-nested-namespace-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-nested-namespace/x86 \
 		$(TEST_OUT)/cxx-nested-namespace/start-x86.o \
-		$(TEST_OUT)/cxx-nested-namespace/x86.o
+		$(TEST_OUT)/cxx-nested-namespace/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-nested-namespace/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-nested-namespace/x64.s \
@@ -15474,11 +15581,12 @@ test-cxx-nested-namespace-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-nested-namespace/x64 \
 		$(TEST_OUT)/cxx-nested-namespace/start-x64.o \
-		$(TEST_OUT)/cxx-nested-namespace/x64.o
+		$(TEST_OUT)/cxx-nested-namespace/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-nested-namespace/x64
 	@echo "C++ nested namespace definition tests completed"
 
-test-cxx-namespace-alias-posix: $(RCXX_TARGET)
+test-cxx-namespace-alias-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-namespace-alias)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-namespace-alias/x86.s \
@@ -15490,7 +15598,8 @@ test-cxx-namespace-alias-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-namespace-alias/x86 \
 		$(TEST_OUT)/cxx-namespace-alias/start-x86.o \
-		$(TEST_OUT)/cxx-namespace-alias/x86.o
+		$(TEST_OUT)/cxx-namespace-alias/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-namespace-alias/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-namespace-alias/x64.s \
@@ -15502,7 +15611,8 @@ test-cxx-namespace-alias-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-namespace-alias/x64 \
 		$(TEST_OUT)/cxx-namespace-alias/start-x64.o \
-		$(TEST_OUT)/cxx-namespace-alias/x64.o
+		$(TEST_OUT)/cxx-namespace-alias/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-namespace-alias/x64
 	! $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-namespace-alias/invalid-x86.ro \
@@ -15518,7 +15628,7 @@ test-cxx-namespace-alias-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-namespace-alias/invalid-x64.log
 	@echo "C++ namespace alias tests completed"
 
-test-cxx-namespace-extension-posix: $(RCXX_TARGET)
+test-cxx-namespace-extension-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-namespace-extension)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-namespace-extension/x86.s \
@@ -15530,7 +15640,8 @@ test-cxx-namespace-extension-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-namespace-extension/x86 \
 		$(TEST_OUT)/cxx-namespace-extension/start-x86.o \
-		$(TEST_OUT)/cxx-namespace-extension/x86.o
+		$(TEST_OUT)/cxx-namespace-extension/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-namespace-extension/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-namespace-extension/x64.s \
@@ -15542,7 +15653,8 @@ test-cxx-namespace-extension-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-namespace-extension/x64 \
 		$(TEST_OUT)/cxx-namespace-extension/start-x64.o \
-		$(TEST_OUT)/cxx-namespace-extension/x64.o
+		$(TEST_OUT)/cxx-namespace-extension/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-namespace-extension/x64
 	g++ -std=c++20 -Wall -Wextra -Werror \
 		-o $(TEST_OUT)/cxx-namespace-extension/gcc \
@@ -15670,7 +15782,7 @@ test-cxx-namespace-extension-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-namespace-extension/gcc-using-transitive-ambiguous.log
 	@echo "C++ namespace extension tests completed"
 
-test-cxx-friend-function-posix: $(RCXX_TARGET)
+test-cxx-friend-function-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-friend-function)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-friend-function/x86.s \
@@ -15682,7 +15794,8 @@ test-cxx-friend-function-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-friend-function/x86 \
 		$(TEST_OUT)/cxx-friend-function/start-x86.o \
-		$(TEST_OUT)/cxx-friend-function/x86.o
+		$(TEST_OUT)/cxx-friend-function/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-friend-function/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-friend-function/x64.s \
@@ -15694,7 +15807,8 @@ test-cxx-friend-function-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-friend-function/x64 \
 		$(TEST_OUT)/cxx-friend-function/start-x64.o \
-		$(TEST_OUT)/cxx-friend-function/x64.o
+		$(TEST_OUT)/cxx-friend-function/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-friend-function/x64
 	$(call MKDIR_P,$(TEST_OUT)/cxx-friend-member-call)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
@@ -15707,7 +15821,8 @@ test-cxx-friend-function-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-friend-member-call/x86 \
 		$(TEST_OUT)/cxx-friend-member-call/start-x86.o \
-		$(TEST_OUT)/cxx-friend-member-call/x86.o
+		$(TEST_OUT)/cxx-friend-member-call/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-friend-member-call/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-friend-member-call/x64.s \
@@ -15719,7 +15834,8 @@ test-cxx-friend-function-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-friend-member-call/x64 \
 		$(TEST_OUT)/cxx-friend-member-call/start-x64.o \
-		$(TEST_OUT)/cxx-friend-member-call/x64.o
+		$(TEST_OUT)/cxx-friend-member-call/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-friend-member-call/x64
 	! $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-friend-member-call/invalid-x86.ro \
@@ -15969,7 +16085,7 @@ test-cxx-friend-function-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-friend-function/invalid-x64.log
 	@echo "C++ friend function and class access tests completed"
 
-test-cxx-nodiscard-posix: $(RCXX_TARGET)
+test-cxx-nodiscard-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-nodiscard)
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-nodiscard/x86.s \
@@ -15990,7 +16106,8 @@ test-cxx-nodiscard-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-nodiscard/x86 \
 		$(TEST_OUT)/cxx-nodiscard/start-x86.o \
-		$(TEST_OUT)/cxx-nodiscard/x86.o
+		$(TEST_OUT)/cxx-nodiscard/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-nodiscard/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-nodiscard/x64.o \
 		$(TEST_OUT)/cxx-nodiscard/x64.s
@@ -15999,11 +16116,12 @@ test-cxx-nodiscard-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-nodiscard/x64 \
 		$(TEST_OUT)/cxx-nodiscard/start-x64.o \
-		$(TEST_OUT)/cxx-nodiscard/x64.o
+		$(TEST_OUT)/cxx-nodiscard/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-nodiscard/x64
 	@echo "C++ nodiscard attribute tests completed"
 
-test-cxx-deprecated-posix: $(RCXX_TARGET)
+test-cxx-deprecated-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-deprecated)
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-deprecated/x86.s \
@@ -16034,7 +16152,8 @@ test-cxx-deprecated-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-deprecated/x86 \
 		$(TEST_OUT)/cxx-deprecated/start-x86.o \
-		$(TEST_OUT)/cxx-deprecated/x86.o
+		$(TEST_OUT)/cxx-deprecated/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-deprecated/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-deprecated/x64.o \
 		$(TEST_OUT)/cxx-deprecated/x64.s
@@ -16043,11 +16162,12 @@ test-cxx-deprecated-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-deprecated/x64 \
 		$(TEST_OUT)/cxx-deprecated/start-x64.o \
-		$(TEST_OUT)/cxx-deprecated/x64.o
+		$(TEST_OUT)/cxx-deprecated/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-deprecated/x64
 	@echo "C++ deprecated attribute tests completed"
 
-test-cxx-friend-class-posix: $(RCXX_TARGET)
+test-cxx-friend-class-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-friend-class)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-friend-class/x86.s \
@@ -16062,7 +16182,8 @@ test-cxx-friend-class-posix: $(RCXX_TARGET)
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-friend-class/x86 \
 		$(TEST_OUT)/cxx-friend-class/start-x86.o \
-		$(TEST_OUT)/cxx-friend-class/x86.o
+		$(TEST_OUT)/cxx-friend-class/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-friend-class/x86
 	gcc -c -o $(TEST_OUT)/cxx-friend-class/x64.o \
 		$(TEST_OUT)/cxx-friend-class/x64.s
@@ -16071,7 +16192,8 @@ test-cxx-friend-class-posix: $(RCXX_TARGET)
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-friend-class/x64 \
 		$(TEST_OUT)/cxx-friend-class/start-x64.o \
-		$(TEST_OUT)/cxx-friend-class/x64.o
+		$(TEST_OUT)/cxx-friend-class/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-friend-class/x64
 	! $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-friend-class/invalid-x86.ro \
@@ -16087,7 +16209,7 @@ test-cxx-friend-class-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-friend-class/invalid-x64.log
 	@echo "C++ friend class access tests completed"
 
-test-cxx-selection-init-posix: $(RCXX_TARGET)
+test-cxx-selection-init-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-selection-init)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-selection-init/x86.s \
@@ -16099,7 +16221,8 @@ test-cxx-selection-init-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-selection-init/x86 \
 		$(TEST_OUT)/cxx-selection-init/start-x86.o \
-		$(TEST_OUT)/cxx-selection-init/x86.o
+		$(TEST_OUT)/cxx-selection-init/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-selection-init/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-selection-init/x64.s \
@@ -16111,11 +16234,13 @@ test-cxx-selection-init-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-selection-init/x64 \
 		$(TEST_OUT)/cxx-selection-init/start-x64.o \
-		$(TEST_OUT)/cxx-selection-init/x64.o
+		$(TEST_OUT)/cxx-selection-init/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-selection-init/x64
 	@echo "C++ selection-statement initializer tests completed"
 
 test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(CXX_STATIC_REFERENCE_GUARD_RUNTIME) $(CXX_HOST_EXCEPTION_RUNTIME)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-aggregate-paren-init)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -o \
@@ -16180,7 +16305,8 @@ test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86 \
 		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86-start.o \
-		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86.o
+		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64.s \
@@ -16194,7 +16320,8 @@ test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64 \
 		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64-start.o \
-		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64.o
+		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86-o2.s \
@@ -16208,7 +16335,8 @@ test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86-o2 \
 		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86-o2-start.o \
-		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86-o2.o
+		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x86-o2
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64-o2.s \
@@ -16222,7 +16350,8 @@ test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64-o2 \
 		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64-o2-start.o \
-		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64-o2.o
+		$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-aggregate-paren-init/ref-exception-x64-o2
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
@@ -16266,7 +16395,8 @@ test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/x86 \
 		$(TEST_OUT)/cxx-aggregate-paren-init/start-x86.o \
-		$(TEST_OUT)/cxx-aggregate-paren-init/x86.o
+		$(TEST_OUT)/cxx-aggregate-paren-init/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-aggregate-paren-init/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/x64.s \
@@ -16278,7 +16408,8 @@ test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/x64 \
 		$(TEST_OUT)/cxx-aggregate-paren-init/start-x64.o \
-		$(TEST_OUT)/cxx-aggregate-paren-init/x64.o
+		$(TEST_OUT)/cxx-aggregate-paren-init/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-aggregate-paren-init/x64
 	! $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-aggregate-paren-init/invalid-x86.ro \
@@ -16609,7 +16740,7 @@ test-cxx-lambda-function-pointer-posix: $(RCXX_TARGET)
 	$(TEST_OUT)/cxx-lambda-function-pointer/x64
 	@echo "C++ captureless lambda function-pointer tests completed"
 
-test-cxx-generic-lambda-posix: $(RCXX_TARGET)
+test-cxx-generic-lambda-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-generic-lambda)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-generic-lambda/x86.s \
@@ -16621,7 +16752,8 @@ test-cxx-generic-lambda-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-generic-lambda/x86 \
 		$(TEST_OUT)/cxx-generic-lambda/start-x86.o \
-		$(TEST_OUT)/cxx-generic-lambda/x86.o
+		$(TEST_OUT)/cxx-generic-lambda/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-generic-lambda/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-generic-lambda/x64.s \
@@ -16633,7 +16765,8 @@ test-cxx-generic-lambda-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-generic-lambda/x64 \
 		$(TEST_OUT)/cxx-generic-lambda/start-x64.o \
-		$(TEST_OUT)/cxx-generic-lambda/x64.o
+		$(TEST_OUT)/cxx-generic-lambda/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-generic-lambda/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-generic-lambda/explicit-x86.s \
@@ -16645,7 +16778,8 @@ test-cxx-generic-lambda-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-generic-lambda/explicit-x86 \
 		$(TEST_OUT)/cxx-generic-lambda/explicit-start-x86.o \
-		$(TEST_OUT)/cxx-generic-lambda/explicit-x86.o
+		$(TEST_OUT)/cxx-generic-lambda/explicit-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-generic-lambda/explicit-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-generic-lambda/explicit-x64.s \
@@ -16657,7 +16791,8 @@ test-cxx-generic-lambda-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-generic-lambda/explicit-x64 \
 		$(TEST_OUT)/cxx-generic-lambda/explicit-start-x64.o \
-		$(TEST_OUT)/cxx-generic-lambda/explicit-x64.o
+		$(TEST_OUT)/cxx-generic-lambda/explicit-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-generic-lambda/explicit-x64
 	! $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-generic-lambda/invalid-explicit-x86.ro \
@@ -16823,7 +16958,7 @@ else
 test-cxx-if-constexpr-template: test-cxx-if-constexpr-template-posix
 endif
 
-test-cxx-if-constexpr-template-posix: $(RCXX_TARGET)
+test-cxx-if-constexpr-template-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-if-constexpr-template)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-if-constexpr-template/x86.s \
@@ -16835,7 +16970,8 @@ test-cxx-if-constexpr-template-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-if-constexpr-template/x86 \
 		$(TEST_OUT)/cxx-if-constexpr-template/start-x86.o \
-		$(TEST_OUT)/cxx-if-constexpr-template/x86.o
+		$(TEST_OUT)/cxx-if-constexpr-template/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-if-constexpr-template/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-if-constexpr-template/x64.s \
@@ -16847,7 +16983,8 @@ test-cxx-if-constexpr-template-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-if-constexpr-template/x64 \
 		$(TEST_OUT)/cxx-if-constexpr-template/start-x64.o \
-		$(TEST_OUT)/cxx-if-constexpr-template/x64.o
+		$(TEST_OUT)/cxx-if-constexpr-template/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-if-constexpr-template/x64
 	@echo "C++ dependent if constexpr template tests completed"
 
@@ -16913,7 +17050,7 @@ test-cxx-adl-function-template-candidates-verified: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-adl-function-template-candidates/verified-x64.log
 	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/cxx-adl-function-template-candidates/verified-x64.log,0)
 
-test-cxx-adl-multiple-namespaces-posix: $(RCXX_TARGET)
+test-cxx-adl-multiple-namespaces-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-adl-multiple-namespaces)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-adl-multiple-namespaces/x86.s \
@@ -16925,7 +17062,8 @@ test-cxx-adl-multiple-namespaces-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-adl-multiple-namespaces/x86 \
 		$(TEST_OUT)/cxx-adl-multiple-namespaces/start-x86.o \
-		$(TEST_OUT)/cxx-adl-multiple-namespaces/x86.o
+		$(TEST_OUT)/cxx-adl-multiple-namespaces/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-adl-multiple-namespaces/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-adl-multiple-namespaces/x64.s \
@@ -16937,7 +17075,8 @@ test-cxx-adl-multiple-namespaces-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-adl-multiple-namespaces/x64 \
 		$(TEST_OUT)/cxx-adl-multiple-namespaces/start-x64.o \
-		$(TEST_OUT)/cxx-adl-multiple-namespaces/x64.o
+		$(TEST_OUT)/cxx-adl-multiple-namespaces/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-adl-multiple-namespaces/x64
 	@echo "C++ multiple-namespace ADL tests completed"
 
@@ -16954,7 +17093,7 @@ else
 test-cxx-using-overload-namespaces: test-cxx-using-overload-namespaces-posix
 endif
 
-test-cxx-using-overload-namespaces-posix: $(RCXX_TARGET)
+test-cxx-using-overload-namespaces-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-using-overload-namespaces)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-using-overload-namespaces/x86.s \
@@ -16966,7 +17105,8 @@ test-cxx-using-overload-namespaces-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-using-overload-namespaces/x86 \
 		$(TEST_OUT)/cxx-using-overload-namespaces/start-x86.o \
-		$(TEST_OUT)/cxx-using-overload-namespaces/x86.o
+		$(TEST_OUT)/cxx-using-overload-namespaces/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-using-overload-namespaces/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-using-overload-namespaces/x64.s \
@@ -16978,7 +17118,8 @@ test-cxx-using-overload-namespaces-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-using-overload-namespaces/x64 \
 		$(TEST_OUT)/cxx-using-overload-namespaces/start-x64.o \
-		$(TEST_OUT)/cxx-using-overload-namespaces/x64.o
+		$(TEST_OUT)/cxx-using-overload-namespaces/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-using-overload-namespaces/x64
 	! $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-using-overload-namespaces/ambiguous-x86.ro \
@@ -17003,7 +17144,7 @@ else
 test-cxx-template-two-phase-namespace: test-cxx-template-two-phase-namespace-posix
 endif
 
-test-cxx-template-two-phase-namespace-posix: $(RCXX_TARGET)
+test-cxx-template-two-phase-namespace-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-template-two-phase-namespace)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-two-phase-namespace/x86.s \
@@ -17015,7 +17156,8 @@ test-cxx-template-two-phase-namespace-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-two-phase-namespace/x86 \
 		$(TEST_OUT)/cxx-template-two-phase-namespace/start-x86.o \
-		$(TEST_OUT)/cxx-template-two-phase-namespace/x86.o
+		$(TEST_OUT)/cxx-template-two-phase-namespace/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-template-two-phase-namespace/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-two-phase-namespace/x64.s \
@@ -17027,7 +17169,8 @@ test-cxx-template-two-phase-namespace-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-two-phase-namespace/x64 \
 		$(TEST_OUT)/cxx-template-two-phase-namespace/start-x64.o \
-		$(TEST_OUT)/cxx-template-two-phase-namespace/x64.o
+		$(TEST_OUT)/cxx-template-two-phase-namespace/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-template-two-phase-namespace/x64
 	@echo "C++ template defining-namespace lookup tests completed"
 
@@ -17040,7 +17183,7 @@ else
 test-cxx-template-two-phase-adl: test-cxx-template-two-phase-adl-posix
 endif
 
-test-cxx-template-two-phase-adl-posix: $(RCXX_TARGET)
+test-cxx-template-two-phase-adl-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-template-two-phase-adl)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-two-phase-adl/x86.s \
@@ -17052,7 +17195,8 @@ test-cxx-template-two-phase-adl-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-two-phase-adl/x86 \
 		$(TEST_OUT)/cxx-template-two-phase-adl/start-x86.o \
-		$(TEST_OUT)/cxx-template-two-phase-adl/x86.o
+		$(TEST_OUT)/cxx-template-two-phase-adl/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-template-two-phase-adl/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-two-phase-adl/x64.s \
@@ -17064,7 +17208,8 @@ test-cxx-template-two-phase-adl-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-two-phase-adl/x64 \
 		$(TEST_OUT)/cxx-template-two-phase-adl/start-x64.o \
-		$(TEST_OUT)/cxx-template-two-phase-adl/x64.o
+		$(TEST_OUT)/cxx-template-two-phase-adl/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-template-two-phase-adl/x64
 	@echo "C++ template instantiation-time ADL tests completed"
 
@@ -17077,7 +17222,7 @@ else
 test-cxx-template-two-phase-ordinary: test-cxx-template-two-phase-ordinary-posix
 endif
 
-test-cxx-template-two-phase-ordinary-posix: $(RCXX_TARGET)
+test-cxx-template-two-phase-ordinary-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-template-two-phase-ordinary)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-two-phase-ordinary/x86.s \
@@ -17089,7 +17234,8 @@ test-cxx-template-two-phase-ordinary-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-two-phase-ordinary/x86 \
 		$(TEST_OUT)/cxx-template-two-phase-ordinary/start-x86.o \
-		$(TEST_OUT)/cxx-template-two-phase-ordinary/x86.o
+		$(TEST_OUT)/cxx-template-two-phase-ordinary/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-template-two-phase-ordinary/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-two-phase-ordinary/x64.s \
@@ -17101,7 +17247,8 @@ test-cxx-template-two-phase-ordinary-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-two-phase-ordinary/x64 \
 		$(TEST_OUT)/cxx-template-two-phase-ordinary/start-x64.o \
-		$(TEST_OUT)/cxx-template-two-phase-ordinary/x64.o
+		$(TEST_OUT)/cxx-template-two-phase-ordinary/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-template-two-phase-ordinary/x64
 	@echo "C++ template definition-time ordinary lookup tests completed"
 
@@ -17124,7 +17271,7 @@ else
 test-cxx-template-parameter-pack: test-cxx-template-parameter-pack-posix
 endif
 
-test-cxx-template-parameter-pack-posix: $(RCXX_TARGET)
+test-cxx-template-parameter-pack-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-template-parameter-pack)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-template-parameter-pack/x86.ro \
@@ -17150,7 +17297,8 @@ test-cxx-template-parameter-pack-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-parameter-pack/x86 \
 		$(TEST_OUT)/cxx-template-parameter-pack/start-x86.o \
-		$(TEST_OUT)/cxx-template-parameter-pack/x86.o
+		$(TEST_OUT)/cxx-template-parameter-pack/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-template-parameter-pack/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-template-parameter-pack/x64.s \
@@ -17162,7 +17310,8 @@ test-cxx-template-parameter-pack-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-template-parameter-pack/x64 \
 		$(TEST_OUT)/cxx-template-parameter-pack/start-x64.o \
-		$(TEST_OUT)/cxx-template-parameter-pack/x64.o
+		$(TEST_OUT)/cxx-template-parameter-pack/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-template-parameter-pack/x64
 	! $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-template-parameter-pack/invalid-x86.ro \
@@ -17190,7 +17339,7 @@ else
 test-cxx-class-type-pack: test-cxx-class-type-pack-posix
 endif
 
-test-cxx-class-type-pack-posix: $(RCXX_TARGET)
+test-cxx-class-type-pack-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-type-pack)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-type-pack/x86.s \
@@ -17202,7 +17351,8 @@ test-cxx-class-type-pack-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-type-pack/x86 \
 		$(TEST_OUT)/cxx-class-type-pack/start-x86.o \
-		$(TEST_OUT)/cxx-class-type-pack/x86.o
+		$(TEST_OUT)/cxx-class-type-pack/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-class-type-pack/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-type-pack/x64.s \
@@ -17214,7 +17364,8 @@ test-cxx-class-type-pack-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-type-pack/x64 \
 		$(TEST_OUT)/cxx-class-type-pack/start-x64.o \
-		$(TEST_OUT)/cxx-class-type-pack/x64.o
+		$(TEST_OUT)/cxx-class-type-pack/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-class-type-pack/x64
 	@echo "C++ class type parameter-pack tests completed"
 
@@ -17227,7 +17378,7 @@ else
 test-cxx-qualified-class-initialization: test-cxx-qualified-class-initialization-posix
 endif
 
-test-cxx-qualified-class-initialization-posix: $(RCXX_TARGET)
+test-cxx-qualified-class-initialization-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-qualified-class-initialization)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-qualified-class-initialization/x86.s \
@@ -17239,7 +17390,8 @@ test-cxx-qualified-class-initialization-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-qualified-class-initialization/x86 \
 		$(TEST_OUT)/cxx-qualified-class-initialization/start-x86.o \
-		$(TEST_OUT)/cxx-qualified-class-initialization/x86.o
+		$(TEST_OUT)/cxx-qualified-class-initialization/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-qualified-class-initialization/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-qualified-class-initialization/x64.s \
@@ -17251,7 +17403,8 @@ test-cxx-qualified-class-initialization-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-qualified-class-initialization/x64 \
 		$(TEST_OUT)/cxx-qualified-class-initialization/start-x64.o \
-		$(TEST_OUT)/cxx-qualified-class-initialization/x64.o
+		$(TEST_OUT)/cxx-qualified-class-initialization/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-qualified-class-initialization/x64
 	@echo "C++ qualified class initialization tests completed"
 
@@ -17334,7 +17487,7 @@ else
 test-cxx-constexpr-pointer-aggregate: test-cxx-constexpr-pointer-aggregate-posix
 endif
 
-test-cxx-constexpr-pointer-aggregate-posix: $(RCXX_TARGET)
+test-cxx-constexpr-pointer-aggregate-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constexpr-pointer-aggregate)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constexpr-pointer-aggregate/x86.s \
@@ -17346,7 +17499,8 @@ test-cxx-constexpr-pointer-aggregate-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constexpr-pointer-aggregate/x86 \
 		$(TEST_OUT)/cxx-constexpr-pointer-aggregate/start-x86.o \
-		$(TEST_OUT)/cxx-constexpr-pointer-aggregate/x86.o
+		$(TEST_OUT)/cxx-constexpr-pointer-aggregate/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constexpr-pointer-aggregate/x86
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
@@ -17362,7 +17516,8 @@ test-cxx-constexpr-pointer-aggregate-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constexpr-pointer-aggregate/x64 \
 		$(TEST_OUT)/cxx-constexpr-pointer-aggregate/start-x64.o \
-		$(TEST_OUT)/cxx-constexpr-pointer-aggregate/x64.o
+		$(TEST_OUT)/cxx-constexpr-pointer-aggregate/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constexpr-pointer-aggregate/x64
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 \
 		-fverified-backend -v -c \
@@ -17771,7 +17926,7 @@ else
 test-cxx-typeid-dynamic: test-cxx-typeid-dynamic-posix
 endif
 
-test-cxx-typeid-dynamic-posix: $(RCXX_TARGET) $(RLD_TARGET) $(RINVALIDATE)
+test-cxx-typeid-dynamic-posix: $(RCXX_TARGET) $(RLD_TARGET) $(RINVALIDATE) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-typeid-dynamic)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-typeid-dynamic/x86.s \
@@ -17783,7 +17938,8 @@ test-cxx-typeid-dynamic-posix: $(RCXX_TARGET) $(RLD_TARGET) $(RINVALIDATE)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-typeid-dynamic/x86 \
 		$(TEST_OUT)/cxx-typeid-dynamic/start-x86.o \
-		$(TEST_OUT)/cxx-typeid-dynamic/x86.o
+		$(TEST_OUT)/cxx-typeid-dynamic/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-typeid-dynamic/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-typeid-dynamic/x64.s \
@@ -17795,7 +17951,8 @@ test-cxx-typeid-dynamic-posix: $(RCXX_TARGET) $(RLD_TARGET) $(RINVALIDATE)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-typeid-dynamic/x64 \
 		$(TEST_OUT)/cxx-typeid-dynamic/start-x64.o \
-		$(TEST_OUT)/cxx-typeid-dynamic/x64.o
+		$(TEST_OUT)/cxx-typeid-dynamic/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-typeid-dynamic/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-typeid-dynamic/x86.ro \
@@ -18095,7 +18252,7 @@ test-cxx-decltype-auto-local-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-decltype-auto-local/missing-x64.log
 	@echo "C++ local decltype(auto) tests completed"
 
-test-cxx-non-type-template-deduction-posix: $(RCXX_TARGET)
+test-cxx-non-type-template-deduction-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-non-type-template-deduction)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-non-type-template-deduction/x86.s \
@@ -18107,7 +18264,8 @@ test-cxx-non-type-template-deduction-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-non-type-template-deduction/x86 \
 		$(TEST_OUT)/cxx-non-type-template-deduction/start-x86.o \
-		$(TEST_OUT)/cxx-non-type-template-deduction/x86.o
+		$(TEST_OUT)/cxx-non-type-template-deduction/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-non-type-template-deduction/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-non-type-template-deduction/x64.s \
@@ -18119,11 +18277,12 @@ test-cxx-non-type-template-deduction-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-non-type-template-deduction/x64 \
 		$(TEST_OUT)/cxx-non-type-template-deduction/start-x64.o \
-		$(TEST_OUT)/cxx-non-type-template-deduction/x64.o
+		$(TEST_OUT)/cxx-non-type-template-deduction/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-non-type-template-deduction/x64
 	@echo "RCC++ non-type array-bound deduction tests completed"
 
-test-cxx-abbreviated-function-template-posix: $(RCXX_TARGET)
+test-cxx-abbreviated-function-template-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-abbreviated-function-template)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-abbreviated-function-template/x86.s \
@@ -18135,7 +18294,8 @@ test-cxx-abbreviated-function-template-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-abbreviated-function-template/x86 \
 		$(TEST_OUT)/cxx-abbreviated-function-template/start-x86.o \
-		$(TEST_OUT)/cxx-abbreviated-function-template/x86.o
+		$(TEST_OUT)/cxx-abbreviated-function-template/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-abbreviated-function-template/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-abbreviated-function-template/x64.s \
@@ -18147,7 +18307,8 @@ test-cxx-abbreviated-function-template-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-abbreviated-function-template/x64 \
 		$(TEST_OUT)/cxx-abbreviated-function-template/start-x64.o \
-		$(TEST_OUT)/cxx-abbreviated-function-template/x64.o
+		$(TEST_OUT)/cxx-abbreviated-function-template/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-abbreviated-function-template/x64
 	@echo "C++20 abbreviated function-template tests completed"
 
@@ -18193,7 +18354,7 @@ test-cxx-abbreviated-function-template: test-cxx-abbreviated-function-template-p
 test-cxx-abbreviated-function-template-invalid: test-cxx-abbreviated-function-template-invalid-posix
 endif
 
-test-cxx-trailing-requires-posix: $(RCXX_TARGET)
+test-cxx-trailing-requires-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-trailing-requires)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-trailing-requires/x86.s \
@@ -18205,7 +18366,8 @@ test-cxx-trailing-requires-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-trailing-requires/x86 \
 		$(TEST_OUT)/cxx-trailing-requires/start-x86.o \
-		$(TEST_OUT)/cxx-trailing-requires/x86.o
+		$(TEST_OUT)/cxx-trailing-requires/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-trailing-requires/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-trailing-requires/x64.s \
@@ -18217,7 +18379,8 @@ test-cxx-trailing-requires-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-trailing-requires/x64 \
 		$(TEST_OUT)/cxx-trailing-requires/start-x64.o \
-		$(TEST_OUT)/cxx-trailing-requires/x64.o
+		$(TEST_OUT)/cxx-trailing-requires/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-trailing-requires/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-trailing-requires/invalid-x86.ro \
@@ -18245,7 +18408,7 @@ test-cxx-trailing-requires-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-trailing-requires/old-x86.log
 	@echo "C++20 trailing requires-clause tests completed"
 
-test-cxx-constrained-abbreviated-posix: $(RCXX_TARGET)
+test-cxx-constrained-abbreviated-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constrained-abbreviated)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constrained-abbreviated/x86.s \
@@ -18257,7 +18420,8 @@ test-cxx-constrained-abbreviated-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constrained-abbreviated/x86 \
 		$(TEST_OUT)/cxx-constrained-abbreviated/start-x86.o \
-		$(TEST_OUT)/cxx-constrained-abbreviated/x86.o
+		$(TEST_OUT)/cxx-constrained-abbreviated/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constrained-abbreviated/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constrained-abbreviated/x64.s \
@@ -18269,7 +18433,8 @@ test-cxx-constrained-abbreviated-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constrained-abbreviated/x64 \
 		$(TEST_OUT)/cxx-constrained-abbreviated/start-x64.o \
-		$(TEST_OUT)/cxx-constrained-abbreviated/x64.o
+		$(TEST_OUT)/cxx-constrained-abbreviated/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constrained-abbreviated/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-constrained-abbreviated/invalid-x86.ro \
@@ -18301,7 +18466,7 @@ test-cxx-constrained-abbreviated-posix: $(RCXX_TARGET)
 		$(TEST_OUT)/cxx-constrained-abbreviated/old-x86.log
 	@echo "C++20 constrained abbreviated-template tests completed"
 
-test-cxx-constrained-class-template-posix: $(RCXX_TARGET)
+test-cxx-constrained-class-template-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constrained-class-template)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constrained-class-template/x86.s \
@@ -18313,7 +18478,8 @@ test-cxx-constrained-class-template-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constrained-class-template/x86 \
 		$(TEST_OUT)/cxx-constrained-class-template/start-x86.o \
-		$(TEST_OUT)/cxx-constrained-class-template/x86.o
+		$(TEST_OUT)/cxx-constrained-class-template/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constrained-class-template/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constrained-class-template/x64.s \
@@ -18325,7 +18491,8 @@ test-cxx-constrained-class-template-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-constrained-class-template/x64 \
 		$(TEST_OUT)/cxx-constrained-class-template/start-x64.o \
-		$(TEST_OUT)/cxx-constrained-class-template/x64.o
+		$(TEST_OUT)/cxx-constrained-class-template/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constrained-class-template/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-constrained-class-template/invalid-x86.ro \
@@ -18391,7 +18558,7 @@ test-cxx-constrained-abbreviated: test-cxx-constrained-abbreviated-posix
 test-cxx-constrained-class-template: test-cxx-constrained-class-template-posix
 endif
 
-test-cxx-raw-strings-posix: $(RCXX_TARGET)
+test-cxx-raw-strings-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-raw-strings)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-raw-strings/x86.s \
@@ -18403,7 +18570,8 @@ test-cxx-raw-strings-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-raw-strings/x86 \
 		$(TEST_OUT)/cxx-raw-strings/start-x86.o \
-		$(TEST_OUT)/cxx-raw-strings/x86.o
+		$(TEST_OUT)/cxx-raw-strings/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-raw-strings/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-raw-strings/x64.s \
@@ -18415,7 +18583,8 @@ test-cxx-raw-strings-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-raw-strings/x64 \
 		$(TEST_OUT)/cxx-raw-strings/start-x64.o \
-		$(TEST_OUT)/cxx-raw-strings/x64.o
+		$(TEST_OUT)/cxx-raw-strings/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-raw-strings/x64
 	@if $(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-raw-strings/invalid-x86.ro \
@@ -18444,7 +18613,7 @@ else
 test-cxx-raw-strings: test-cxx-raw-strings-posix
 endif
 
-test-cxx-alternative-tokens-posix: $(RCC_TARGET) $(RCXX_TARGET)
+test-cxx-alternative-tokens-posix: $(RCC_TARGET) $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-alternative-tokens)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-alternative-tokens/cxx-x86.s \
@@ -18456,7 +18625,8 @@ test-cxx-alternative-tokens-posix: $(RCC_TARGET) $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-alternative-tokens/cxx-x86 \
 		$(TEST_OUT)/cxx-alternative-tokens/cxx-start-x86.o \
-		$(TEST_OUT)/cxx-alternative-tokens/cxx-x86.o
+		$(TEST_OUT)/cxx-alternative-tokens/cxx-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-alternative-tokens/cxx-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-alternative-tokens/cxx-x64.s \
@@ -18468,7 +18638,8 @@ test-cxx-alternative-tokens-posix: $(RCC_TARGET) $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-alternative-tokens/cxx-x64 \
 		$(TEST_OUT)/cxx-alternative-tokens/cxx-start-x64.o \
-		$(TEST_OUT)/cxx-alternative-tokens/cxx-x64.o
+		$(TEST_OUT)/cxx-alternative-tokens/cxx-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-alternative-tokens/cxx-x64
 	$(RCC_TARGET) --target i686-unknown-rinos -std=c17 -S \
 		-o $(TEST_OUT)/cxx-alternative-tokens/c-x86.s \
@@ -18480,7 +18651,8 @@ test-cxx-alternative-tokens-posix: $(RCC_TARGET) $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-alternative-tokens/c-x86 \
 		$(TEST_OUT)/cxx-alternative-tokens/c-start-x86.o \
-		$(TEST_OUT)/cxx-alternative-tokens/c-x86.o
+		$(TEST_OUT)/cxx-alternative-tokens/c-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-alternative-tokens/c-x86
 	$(RCC_TARGET) --target x86_64-unknown-rinos -std=c17 -S \
 		-o $(TEST_OUT)/cxx-alternative-tokens/c-x64.s \
@@ -18492,7 +18664,8 @@ test-cxx-alternative-tokens-posix: $(RCC_TARGET) $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-alternative-tokens/c-x64 \
 		$(TEST_OUT)/cxx-alternative-tokens/c-start-x64.o \
-		$(TEST_OUT)/cxx-alternative-tokens/c-x64.o
+		$(TEST_OUT)/cxx-alternative-tokens/c-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-alternative-tokens/c-x64
 	@echo "C++ alternative operator-token and C identifier tests completed"
 
@@ -18855,7 +19028,7 @@ test-cxx-qualified-namespaces: $(RCC_TARGET) $(RCXX_TARGET)
 	$(call EXPECT_FAILURE,$(RCC_TARGET) --target x86_64-unknown-rinos -c -o $(TEST_OUT)/cxx-qualified-namespaces/c-mode.ro tests/c_scope_operator_rejected.c,$(TEST_OUT)/cxx-qualified-namespaces/c-mode.log)
 	@echo "RCC++ qualified namespace and C mode-isolation tests completed"
 
-test-cxx-using: $(RCXX_TARGET)
+test-cxx-using: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-using)
 ifeq ($(OS),Windows_NT)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
@@ -18887,7 +19060,8 @@ else
 		tests/cxx_member_methods_i686_start.s
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-using/x86 \
-		$(TEST_OUT)/cxx-using/start.o $(TEST_OUT)/cxx-using/x86.o
+		$(TEST_OUT)/cxx-using/start.o $(TEST_OUT)/cxx-using/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-using/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-using/x64.o \
 		$(TEST_OUT)/cxx-using/x64.s
@@ -18895,12 +19069,13 @@ else
 		tests/cxx_member_methods_x64_start.s
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-using/x64 \
-		$(TEST_OUT)/cxx-using/start64.o $(TEST_OUT)/cxx-using/x64.o
+		$(TEST_OUT)/cxx-using/start64.o $(TEST_OUT)/cxx-using/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-using/x64
 endif
 	@echo "RCC++ using-directive, using-declaration, and alias tests completed"
 
-test-cxx-numeric-separators: $(RCXX_TARGET)
+test-cxx-numeric-separators: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-numeric-separators)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-numeric-separators/x86.ro \
@@ -18937,7 +19112,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-numeric-separators/x86 \
 		$(TEST_OUT)/cxx-numeric-separators/start.o \
-		$(TEST_OUT)/cxx-numeric-separators/x86.o
+		$(TEST_OUT)/cxx-numeric-separators/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-numeric-separators/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-numeric-separators/x64.s \
@@ -18949,12 +19125,13 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-numeric-separators/x64 \
 		$(TEST_OUT)/cxx-numeric-separators/start64.o \
-		$(TEST_OUT)/cxx-numeric-separators/x64.o
+		$(TEST_OUT)/cxx-numeric-separators/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-numeric-separators/x64
 endif
 	@echo "RCC++ digit separator tests completed"
 
-test-cxx-user-defined-literals: $(RCXX_TARGET)
+test-cxx-user-defined-literals: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-user-defined-literals)
 ifeq ($(OS),Windows_NT)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
@@ -18995,7 +19172,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-user-defined-literals/x86 \
 		$(TEST_OUT)/cxx-user-defined-literals/start-x86.o \
-		$(TEST_OUT)/cxx-user-defined-literals/x86.o
+		$(TEST_OUT)/cxx-user-defined-literals/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-user-defined-literals/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-user-defined-literals/x64.s \
@@ -19009,7 +19187,8 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-user-defined-literals/x64 \
 		$(TEST_OUT)/cxx-user-defined-literals/start-x64.o \
-		$(TEST_OUT)/cxx-user-defined-literals/x64.o
+		$(TEST_OUT)/cxx-user-defined-literals/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-user-defined-literals/x64
 endif
 	$(call EXPECT_FAILURE,$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c -o $(TEST_OUT)/cxx-user-defined-literals/invalid-x86.ro tests/cxx_user_defined_literals_invalid.cpp,$(TEST_OUT)/cxx-user-defined-literals/invalid-x86.log)
@@ -19289,7 +19468,7 @@ test-cxx-member-methods: $(RCC_TARGET) $(RCXX_TARGET) test-cxx-member-methods-in
 	$(TEST_OUT)/cxx-member-methods/x64-host
 	@echo "RCC++ ordinary C++ member method tests completed"
 else
-test-cxx-member-methods: $(RCC_TARGET) $(RCXX_TARGET) test-cxx-member-methods-invalid
+test-cxx-member-methods: $(RCC_TARGET) $(RCXX_TARGET) test-cxx-member-methods-invalid $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-member-methods)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-member-methods/x86.s \
@@ -19304,7 +19483,8 @@ test-cxx-member-methods: $(RCC_TARGET) $(RCXX_TARGET) test-cxx-member-methods-in
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-member-methods/x86 \
 		$(TEST_OUT)/cxx-member-methods/start.o \
-		$(TEST_OUT)/cxx-member-methods/x86.o
+		$(TEST_OUT)/cxx-member-methods/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-member-methods/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-member-methods/x64.o \
 		$(TEST_OUT)/cxx-member-methods/x64.s
@@ -19313,7 +19493,8 @@ test-cxx-member-methods: $(RCC_TARGET) $(RCXX_TARGET) test-cxx-member-methods-in
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-member-methods/x64 \
 		$(TEST_OUT)/cxx-member-methods/start64.o \
-		$(TEST_OUT)/cxx-member-methods/x64.o
+		$(TEST_OUT)/cxx-member-methods/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-member-methods/x64
 	@echo "RCC++ ordinary C++ member method tests completed"
 endif
@@ -19409,7 +19590,7 @@ test-cxx-member-methods-invalid: $(RCXX_TARGET)
 .PHONY: test-cxx-conversion-operator
 .PHONY: test-cxx-nonmember-operator
 .PHONY: test-cxx-non-type-template-deduction
-test-cxx-static-members-posix: $(RCXX_TARGET)
+test-cxx-static-members-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-static-members)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-static-members/x86.s \
@@ -19424,7 +19605,8 @@ test-cxx-static-members-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-static-members/x86 \
 		$(TEST_OUT)/cxx-static-members/start.o \
-		$(TEST_OUT)/cxx-static-members/x86.o
+		$(TEST_OUT)/cxx-static-members/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-static-members/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-static-members/x64.o \
 		$(TEST_OUT)/cxx-static-members/x64.s
@@ -19433,11 +19615,12 @@ test-cxx-static-members-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-static-members/x64 \
 		$(TEST_OUT)/cxx-static-members/start64.o \
-		$(TEST_OUT)/cxx-static-members/x64.o
+		$(TEST_OUT)/cxx-static-members/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-static-members/x64
 	@echo "RCC++ static C++ member method tests completed"
 
-test-cxx-static-data-members-posix: $(RCXX_TARGET)
+test-cxx-static-data-members-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-static-data-members)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-static-data-members/x86.s \
@@ -19452,7 +19635,8 @@ test-cxx-static-data-members-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-static-data-members/x86 \
 		$(TEST_OUT)/cxx-static-data-members/start.o \
-		$(TEST_OUT)/cxx-static-data-members/x86.o
+		$(TEST_OUT)/cxx-static-data-members/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-static-data-members/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-static-data-members/x64.o \
 		$(TEST_OUT)/cxx-static-data-members/x64.s
@@ -19461,7 +19645,8 @@ test-cxx-static-data-members-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-static-data-members/x64 \
 		$(TEST_OUT)/cxx-static-data-members/start64.o \
-		$(TEST_OUT)/cxx-static-data-members/x64.o
+		$(TEST_OUT)/cxx-static-data-members/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-static-data-members/x64
 	@echo "RCC++ static data member tests completed"
 
@@ -19485,7 +19670,7 @@ test-cxx-static-member-tls: $(RCXX_TARGET) $(RINVALIDATE)
 		$(TEST_OUT)/cxx-static-member-tls/x64.rin
 	@echo "RCC++ static thread-local data member tests completed"
 
-test-cxx-class-template-static-data-posix: $(RCXX_TARGET)
+test-cxx-class-template-static-data-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-template-static-data)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-static-data/x86.s \
@@ -19500,7 +19685,8 @@ test-cxx-class-template-static-data-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-static-data/x86 \
 		$(TEST_OUT)/cxx-class-template-static-data/start.o \
-		$(TEST_OUT)/cxx-class-template-static-data/x86.o
+		$(TEST_OUT)/cxx-class-template-static-data/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-class-template-static-data/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-class-template-static-data/x64.o \
 		$(TEST_OUT)/cxx-class-template-static-data/x64.s
@@ -19509,11 +19695,12 @@ test-cxx-class-template-static-data-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-class-template-static-data/x64 \
 		$(TEST_OUT)/cxx-class-template-static-data/start64.o \
-		$(TEST_OUT)/cxx-class-template-static-data/x64.o
+		$(TEST_OUT)/cxx-class-template-static-data/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-class-template-static-data/x64
 	@echo "RCC++ class-template static data member tests completed"
 
-test-cxx-class-template-static-data-odr-posix: $(RCXX_TARGET)
+test-cxx-class-template-static-data-odr-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-template-static-data-odr)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-static-data-odr/a-x86.s \
@@ -19533,7 +19720,8 @@ test-cxx-class-template-static-data-odr-posix: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-class-template-static-data-odr/x86 \
 		$(TEST_OUT)/cxx-class-template-static-data-odr/start-x86.o \
 		$(TEST_OUT)/cxx-class-template-static-data-odr/a-x86.o \
-		$(TEST_OUT)/cxx-class-template-static-data-odr/b-x86.o
+		$(TEST_OUT)/cxx-class-template-static-data-odr/b-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-class-template-static-data-odr/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-class-template-static-data-odr/a-x64.s \
@@ -19553,7 +19741,8 @@ test-cxx-class-template-static-data-odr-posix: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-class-template-static-data-odr/x64 \
 		$(TEST_OUT)/cxx-class-template-static-data-odr/start-x64.o \
 		$(TEST_OUT)/cxx-class-template-static-data-odr/a-x64.o \
-		$(TEST_OUT)/cxx-class-template-static-data-odr/b-x64.o
+		$(TEST_OUT)/cxx-class-template-static-data-odr/b-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-class-template-static-data-odr/x64
 	@echo "RCC++ template static data ODR tests completed"
 
@@ -19906,6 +20095,7 @@ test-cxx-converting-constructor-posix: $(RCXX_TARGET) \
 	@echo "C++ converting constructor tests completed"
 
 test-cxx-inherited-constructor-posix: $(RCXX_TARGET) \
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_HOST_EXCEPTION_RUNTIME_I686)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-inherited-constructor)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
@@ -19939,7 +20129,8 @@ test-cxx-inherited-constructor-posix: $(RCXX_TARGET) \
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-inherited-constructor-cleanup/x86 \
 		$(TEST_OUT)/cxx-inherited-constructor-cleanup/x86-start.o \
-		$(TEST_OUT)/cxx-inherited-constructor-cleanup/x86.o
+		$(TEST_OUT)/cxx-inherited-constructor-cleanup/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-inherited-constructor-cleanup/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-inherited-constructor-cleanup/x64.s \
@@ -19953,7 +20144,8 @@ test-cxx-inherited-constructor-posix: $(RCXX_TARGET) \
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-inherited-constructor-cleanup/x64 \
 		$(TEST_OUT)/cxx-inherited-constructor-cleanup/x64-start.o \
-		$(TEST_OUT)/cxx-inherited-constructor-cleanup/x64.o
+		$(TEST_OUT)/cxx-inherited-constructor-cleanup/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-inherited-constructor-cleanup/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-inherited-constructor/array-order-x86-freestanding.s \
@@ -20458,7 +20650,7 @@ else
 test-cxx-exceptions: test-cxx-exceptions-posix
 endif
 
-test-cxx-exceptions-posix: $(RCXX_TARGET)
+test-cxx-exceptions-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-exceptions)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-exceptions/x86.s tests/cxx_exceptions_rejected.cpp
@@ -20471,7 +20663,8 @@ test-cxx-exceptions-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-exceptions/x86 \
 		$(TEST_OUT)/cxx-exceptions/x86-start.o \
-		$(TEST_OUT)/cxx-exceptions/x86.o
+		$(TEST_OUT)/cxx-exceptions/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-exceptions/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-exceptions/x64.o \
 		$(TEST_OUT)/cxx-exceptions/x64.s
@@ -20480,7 +20673,8 @@ test-cxx-exceptions-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-exceptions/x64 \
 		$(TEST_OUT)/cxx-exceptions/x64-start.o \
-		$(TEST_OUT)/cxx-exceptions/x64.o
+		$(TEST_OUT)/cxx-exceptions/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-exceptions/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-exceptions/x86-o2.s tests/cxx_exceptions_rejected.cpp
@@ -20489,7 +20683,8 @@ test-cxx-exceptions-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-exceptions/x86-o2 \
 		$(TEST_OUT)/cxx-exceptions/x86-start.o \
-		$(TEST_OUT)/cxx-exceptions/x86-o2.o
+		$(TEST_OUT)/cxx-exceptions/x86-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-exceptions/x86-o2
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-exceptions/x64-o2.s tests/cxx_exceptions_rejected.cpp
@@ -20498,7 +20693,8 @@ test-cxx-exceptions-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-exceptions/x64-o2 \
 		$(TEST_OUT)/cxx-exceptions/x64-start.o \
-		$(TEST_OUT)/cxx-exceptions/x64-o2.o
+		$(TEST_OUT)/cxx-exceptions/x64-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-exceptions/x64-o2
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -O2 \
 		-fverified-backend -c \
@@ -20540,7 +20736,7 @@ else
 test-cxx-object-exceptions: test-cxx-object-exceptions-posix
 endif
 
-test-cxx-object-exceptions-posix: $(RCXX_TARGET)
+test-cxx-object-exceptions-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-object-exceptions)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-object-exceptions/x86.s tests/cxx_object_exceptions.cpp
@@ -20551,7 +20747,8 @@ test-cxx-object-exceptions-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-object-exceptions/x86 \
 		$(TEST_OUT)/cxx-object-exceptions/x86-start.o \
-		$(TEST_OUT)/cxx-object-exceptions/x86.o
+		$(TEST_OUT)/cxx-object-exceptions/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-object-exceptions/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-object-exceptions/x64.s tests/cxx_object_exceptions.cpp
@@ -20562,7 +20759,8 @@ test-cxx-object-exceptions-posix: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-object-exceptions/x64 \
 		$(TEST_OUT)/cxx-object-exceptions/x64-start.o \
-		$(TEST_OUT)/cxx-object-exceptions/x64.o
+		$(TEST_OUT)/cxx-object-exceptions/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-object-exceptions/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -O2 \
 		-fverified-backend -c \
@@ -20610,7 +20808,7 @@ else
 test-cxx-cross-library-exceptions: test-cxx-cross-library-exceptions-posix
 endif
 
-test-cxx-cross-library-exceptions-posix: $(RCXX_TARGET) $(RLD_TARGET) $(RINVALIDATE)
+test-cxx-cross-library-exceptions-posix: $(RCXX_TARGET) $(RLD_TARGET) $(RINVALIDATE) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-cross-library-exceptions)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-cross-library-exceptions/provider-x86.s \
@@ -20630,7 +20828,8 @@ test-cxx-cross-library-exceptions-posix: $(RCXX_TARGET) $(RLD_TARGET) $(RINVALID
 		-o $(TEST_OUT)/cxx-cross-library-exceptions/native-x86 \
 		$(TEST_OUT)/cxx-cross-library-exceptions/start-x86.o \
 		$(TEST_OUT)/cxx-cross-library-exceptions/provider-x86.o \
-		$(TEST_OUT)/cxx-cross-library-exceptions/consumer-x86.o
+		$(TEST_OUT)/cxx-cross-library-exceptions/consumer-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-cross-library-exceptions/native-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-cross-library-exceptions/provider-x64.s \
@@ -20650,7 +20849,8 @@ test-cxx-cross-library-exceptions-posix: $(RCXX_TARGET) $(RLD_TARGET) $(RINVALID
 		-o $(TEST_OUT)/cxx-cross-library-exceptions/native-x64 \
 		$(TEST_OUT)/cxx-cross-library-exceptions/start-x64.o \
 		$(TEST_OUT)/cxx-cross-library-exceptions/provider-x64.o \
-		$(TEST_OUT)/cxx-cross-library-exceptions/consumer-x64.o
+		$(TEST_OUT)/cxx-cross-library-exceptions/consumer-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-cross-library-exceptions/native-x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -O2 \
 		-fverified-backend -c \
@@ -20736,7 +20936,7 @@ else
 test-cxx-cross-translation-unit-virtual: test-cxx-cross-translation-unit-virtual-posix
 endif
 
-test-cxx-cross-translation-unit-virtual-posix: $(RCXX_TARGET)
+test-cxx-cross-translation-unit-virtual-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-cross-translation-unit-virtual)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-cross-translation-unit-virtual/provider-x86.s \
@@ -20756,7 +20956,8 @@ test-cxx-cross-translation-unit-virtual-posix: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-cross-translation-unit-virtual/native-x86 \
 		$(TEST_OUT)/cxx-cross-translation-unit-virtual/start-x86.o \
 		$(TEST_OUT)/cxx-cross-translation-unit-virtual/provider-x86.o \
-		$(TEST_OUT)/cxx-cross-translation-unit-virtual/consumer-x86.o
+		$(TEST_OUT)/cxx-cross-translation-unit-virtual/consumer-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-cross-translation-unit-virtual/native-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-cross-translation-unit-virtual/provider-x64.s \
@@ -20776,7 +20977,8 @@ test-cxx-cross-translation-unit-virtual-posix: $(RCXX_TARGET)
 		-o $(TEST_OUT)/cxx-cross-translation-unit-virtual/native-x64 \
 		$(TEST_OUT)/cxx-cross-translation-unit-virtual/start-x64.o \
 		$(TEST_OUT)/cxx-cross-translation-unit-virtual/provider-x64.o \
-		$(TEST_OUT)/cxx-cross-translation-unit-virtual/consumer-x64.o
+		$(TEST_OUT)/cxx-cross-translation-unit-virtual/consumer-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-cross-translation-unit-virtual/native-x64
 	@echo "RCC++ cross-translation-unit virtual/ODR tests completed"
 
@@ -20828,7 +21030,7 @@ else
 test-cxx-exception-cleanup: test-cxx-exception-cleanup-posix
 endif
 
-test-cxx-exception-cleanup-posix: $(RCXX_TARGET) test-cxx-exception-cleanup-verified $(CXX_STATIC_REFERENCE_GUARD_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
+test-cxx-exception-cleanup-posix: $(RCXX_TARGET) test-cxx-exception-cleanup-verified $(CXX_STATIC_REFERENCE_GUARD_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-exception-cleanup)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-exception-cleanup/x86.s \
@@ -20841,7 +21043,8 @@ test-cxx-exception-cleanup-posix: $(RCXX_TARGET) test-cxx-exception-cleanup-veri
 		-o $(TEST_OUT)/cxx-exception-cleanup/x86 \
 		$(TEST_OUT)/cxx-exception-cleanup/x86-start.o \
 		$(TEST_OUT)/cxx-exception-cleanup/x86.o \
-		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
+		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686) \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-exception-cleanup/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-exception-cleanup/x64.s \
@@ -20854,7 +21057,8 @@ test-cxx-exception-cleanup-posix: $(RCXX_TARGET) test-cxx-exception-cleanup-veri
 		-o $(TEST_OUT)/cxx-exception-cleanup/x64 \
 		$(TEST_OUT)/cxx-exception-cleanup/x64-start.o \
 		$(TEST_OUT)/cxx-exception-cleanup/x64.o \
-		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME) \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-exception-cleanup/x64
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -fverified-backend -v -c \
 		-o $(TEST_OUT)/cxx-exception-cleanup/x86.ro \
@@ -20878,7 +21082,8 @@ test-cxx-exception-cleanup-posix: $(RCXX_TARGET) test-cxx-exception-cleanup-veri
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-exception-cleanup/call-x86 \
 		$(TEST_OUT)/cxx-exception-cleanup/call-x86-start.o \
-		$(TEST_OUT)/cxx-exception-cleanup/call-x86.o
+		$(TEST_OUT)/cxx-exception-cleanup/call-x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-exception-cleanup/call-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-exception-cleanup/call-x64.s \
@@ -20890,7 +21095,8 @@ test-cxx-exception-cleanup-posix: $(RCXX_TARGET) test-cxx-exception-cleanup-veri
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-exception-cleanup/call-x64 \
 		$(TEST_OUT)/cxx-exception-cleanup/call-x64-start.o \
-		$(TEST_OUT)/cxx-exception-cleanup/call-x64.o
+		$(TEST_OUT)/cxx-exception-cleanup/call-x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-exception-cleanup/call-x64
 	@echo "RCC++ cross-call exception cleanup registration tests completed"
 
@@ -20912,7 +21118,7 @@ else
 test-cxx-nontrivial-object-exceptions: test-cxx-nontrivial-object-exceptions-posix
 endif
 
-test-cxx-nontrivial-object-exceptions-posix: $(RCXX_TARGET)
+test-cxx-nontrivial-object-exceptions-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-nontrivial-object-exceptions)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-nontrivial-object-exceptions/x86.s \
@@ -20931,16 +21137,18 @@ test-cxx-nontrivial-object-exceptions-posix: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-nontrivial-object-exceptions/x86 \
 		$(TEST_OUT)/cxx-nontrivial-object-exceptions/x86-start.o \
-		$(TEST_OUT)/cxx-nontrivial-object-exceptions/x86.o
+		$(TEST_OUT)/cxx-nontrivial-object-exceptions/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-nontrivial-object-exceptions/x64 \
 		$(TEST_OUT)/cxx-nontrivial-object-exceptions/x64-start.o \
-		$(TEST_OUT)/cxx-nontrivial-object-exceptions/x64.o
+		$(TEST_OUT)/cxx-nontrivial-object-exceptions/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-nontrivial-object-exceptions/x86
 	$(TEST_OUT)/cxx-nontrivial-object-exceptions/x64
 	@echo "RCC++ non-trivial object exception ownership tests completed"
 
-test-cxx-const-member-overload: $(RCXX_TARGET)
+test-cxx-const-member-overload: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-const-member-overload)
 ifeq ($(OS),Windows_NT)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
@@ -20974,7 +21182,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-const-member-overload/x86 \
 		$(TEST_OUT)/cxx-const-member-overload/start-x86.o \
-		$(TEST_OUT)/cxx-const-member-overload/x86.o
+		$(TEST_OUT)/cxx-const-member-overload/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-const-member-overload/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-const-member-overload/x64.s \
@@ -20987,12 +21196,13 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-const-member-overload/x64 \
 		$(TEST_OUT)/cxx-const-member-overload/start-x64.o \
-		$(TEST_OUT)/cxx-const-member-overload/x64.o
+		$(TEST_OUT)/cxx-const-member-overload/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-const-member-overload/x64
 endif
 	@echo "RCC++ const member overload tests completed"
 
-test-cxx-ref-qualified-overload: $(RCXX_TARGET)
+test-cxx-ref-qualified-overload: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-ref-qualified-overload)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-ref-qualified-overload/x86.s \
@@ -21024,14 +21234,16 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-ref-qualified-overload/x86 \
 		$(TEST_OUT)/cxx-ref-qualified-overload/start-x86.o \
-		$(TEST_OUT)/cxx-ref-qualified-overload/x86.o
+		$(TEST_OUT)/cxx-ref-qualified-overload/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-ref-qualified-overload/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-ref-qualified-overload/start-x64.o \
 		tests/cxx_member_methods_x64_start.s
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-ref-qualified-overload/x64 \
 		$(TEST_OUT)/cxx-ref-qualified-overload/start-x64.o \
-		$(TEST_OUT)/cxx-ref-qualified-overload/x64.o
+		$(TEST_OUT)/cxx-ref-qualified-overload/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-ref-qualified-overload/x64
 endif
 	@echo "C++ ref-qualified member overload tests completed"
@@ -21064,7 +21276,7 @@ test-cxx-volatile-member-overload-invalid: $(RCXX_TARGET)
 	$(GREP) -F -q 'marked override but does not override a base class method' $(TEST_OUT)/cxx-volatile-member-overload-invalid/x64.log
 	@echo "C++ volatile override diagnostics completed"
 
-test-cxx-volatile-member-overload: $(RCXX_TARGET)
+test-cxx-volatile-member-overload: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-volatile-member-overload)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-volatile-member-overload/x86.s \
@@ -21096,14 +21308,16 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-volatile-member-overload/x86 \
 		$(TEST_OUT)/cxx-volatile-member-overload/start-x86.o \
-		$(TEST_OUT)/cxx-volatile-member-overload/x86.o
+		$(TEST_OUT)/cxx-volatile-member-overload/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-volatile-member-overload/x86
 	$(CC) -c -o $(TEST_OUT)/cxx-volatile-member-overload/start-x64.o \
 		tests/cxx_member_methods_x64_start.s
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-volatile-member-overload/x64 \
 		$(TEST_OUT)/cxx-volatile-member-overload/start-x64.o \
-		$(TEST_OUT)/cxx-volatile-member-overload/x64.o
+		$(TEST_OUT)/cxx-volatile-member-overload/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-volatile-member-overload/x64
 endif
 	@echo "C++ volatile member overload tests completed"
@@ -24008,7 +24222,7 @@ test-cxx-dynamic-cast-downcast: $(RCXX_TARGET)
 	$(GREP) -F -q "Verified backend" $(TEST_OUT)/cxx-dynamic-cast-downcast/x64.log
 	@echo "C++ exact public-downcast dynamic_cast object and verified-backend tests completed; mismatch runtime requires RinOS exception runtime"
 else
-test-cxx-dynamic-cast-downcast: $(RCXX_TARGET)
+test-cxx-dynamic-cast-downcast: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-dynamic-cast-downcast)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-dynamic-cast-downcast/x86.s \
@@ -24020,7 +24234,8 @@ test-cxx-dynamic-cast-downcast: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-dynamic-cast-downcast/x86 \
 		$(TEST_OUT)/cxx-dynamic-cast-downcast/start-x86.o \
-		$(TEST_OUT)/cxx-dynamic-cast-downcast/x86.o
+		$(TEST_OUT)/cxx-dynamic-cast-downcast/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-dynamic-cast-downcast/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-dynamic-cast-downcast/x64.s \
@@ -24032,7 +24247,8 @@ test-cxx-dynamic-cast-downcast: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-dynamic-cast-downcast/x64 \
 		$(TEST_OUT)/cxx-dynamic-cast-downcast/start-x64.o \
-		$(TEST_OUT)/cxx-dynamic-cast-downcast/x64.o
+		$(TEST_OUT)/cxx-dynamic-cast-downcast/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-dynamic-cast-downcast/x64
 	@echo "C++ exact public-downcast dynamic_cast tests completed"
 endif
@@ -24068,7 +24284,7 @@ test-cxx-dynamic-cast-runtime: $(RCXX_TARGET)
 	$(GREP) -F -q "Verified backend" $(TEST_OUT)/cxx-dynamic-cast-runtime/x64.log
 	@echo "C++ virtual-base dynamic_cast RTTI object and verified-backend tests completed; runtime execution requires RinOS RTTI runtime"
 else
-test-cxx-dynamic-cast-runtime: $(RCXX_TARGET)
+test-cxx-dynamic-cast-runtime: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-dynamic-cast-runtime)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-dynamic-cast-runtime/x86.s \
@@ -24080,7 +24296,8 @@ test-cxx-dynamic-cast-runtime: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-dynamic-cast-runtime/x86 \
 		$(TEST_OUT)/cxx-dynamic-cast-runtime/start-x86.o \
-		$(TEST_OUT)/cxx-dynamic-cast-runtime/x86.o
+		$(TEST_OUT)/cxx-dynamic-cast-runtime/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-dynamic-cast-runtime/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-dynamic-cast-runtime/x64.s \
@@ -24092,7 +24309,8 @@ test-cxx-dynamic-cast-runtime: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-dynamic-cast-runtime/x64 \
 		$(TEST_OUT)/cxx-dynamic-cast-runtime/start-x64.o \
-		$(TEST_OUT)/cxx-dynamic-cast-runtime/x64.o
+		$(TEST_OUT)/cxx-dynamic-cast-runtime/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-dynamic-cast-runtime/x64
 	@echo "C++ virtual-base dynamic_cast RTTI tests completed"
 endif
@@ -24128,7 +24346,7 @@ test-cxx-dynamic-cast-reference: $(RCXX_TARGET)
 	$(GREP) -F -q "Verified backend" $(TEST_OUT)/cxx-dynamic-cast-reference/x64.log
 	@echo "C++ reference dynamic_cast object and verified-backend tests completed; bad_cast runtime requires RinOS exception runtime"
 else
-test-cxx-dynamic-cast-reference: $(RCXX_TARGET)
+test-cxx-dynamic-cast-reference: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-dynamic-cast-reference)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-dynamic-cast-reference/x86.s \
@@ -24140,7 +24358,8 @@ test-cxx-dynamic-cast-reference: $(RCXX_TARGET)
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-dynamic-cast-reference/x86 \
 		$(TEST_OUT)/cxx-dynamic-cast-reference/start-x86.o \
-		$(TEST_OUT)/cxx-dynamic-cast-reference/x86.o
+		$(TEST_OUT)/cxx-dynamic-cast-reference/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-dynamic-cast-reference/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-dynamic-cast-reference/x64.s \
@@ -24152,7 +24371,8 @@ test-cxx-dynamic-cast-reference: $(RCXX_TARGET)
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-dynamic-cast-reference/x64 \
 		$(TEST_OUT)/cxx-dynamic-cast-reference/start-x64.o \
-		$(TEST_OUT)/cxx-dynamic-cast-reference/x64.o
+		$(TEST_OUT)/cxx-dynamic-cast-reference/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-dynamic-cast-reference/x64
 	@echo "C++ reference dynamic_cast success and bad_cast tests completed"
 endif
@@ -25235,7 +25455,7 @@ test-cxx-bitfields: $(RCXX_TARGET)
 	$(GREP) -F -q "C++ bit-field width" $(TEST_OUT)/cxx-bitfields/invalid.log
 	@echo "Dual-architecture C++ bit-field tests completed"
 else
-test-cxx-bitfields: $(RCXX_TARGET)
+test-cxx-bitfields: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-bitfields)
 	$(RCXX_TARGET) --target i686-unknown-rinos -S \
 		-o $(TEST_OUT)/cxx-bitfields/x86.s tests/cxx_bitfields.cpp
@@ -25245,7 +25465,8 @@ test-cxx-bitfields: $(RCXX_TARGET)
 		tests/cxx_member_methods_i686_start.s
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-bitfields/x86 \
-		$(TEST_OUT)/cxx-bitfields/start-x86.o $(TEST_OUT)/cxx-bitfields/x86.o
+		$(TEST_OUT)/cxx-bitfields/start-x86.o $(TEST_OUT)/cxx-bitfields/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-bitfields/x86
 	$(call MKDIR_P,$(TEST_OUT)/cxx-bitfield-reference-binding)
 	$(CXX) -std=c++20 -pedantic-errors -Wall -Wextra -Werror \
@@ -25281,7 +25502,8 @@ test-cxx-bitfields: $(RCXX_TARGET)
 		tests/cxx_member_methods_x64_start.s
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-bitfields/x64 \
-		$(TEST_OUT)/cxx-bitfields/start-x64.o $(TEST_OUT)/cxx-bitfields/x64.o
+		$(TEST_OUT)/cxx-bitfields/start-x64.o $(TEST_OUT)/cxx-bitfields/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-bitfields/x64
 	@if $(RCXX_SHELL_TARGET) --target x86_64-unknown-rinos -c \
 		-o $(TEST_OUT)/cxx-bitfields/invalid.ro tests/invalid_cxx_bitfields.cpp \
@@ -30604,7 +30826,7 @@ endif
 	$(call ASSERT_ABSENT,$(TEST_OUT)/cxx-conversion-member-pointer-owner-ranking/unrelated-x64.ro)
 
 .PHONY: test-cxx-static-cast-conversion-operator
-test-cxx-static-cast-conversion-operator: $(RCXX_TARGET)
+test-cxx-static-cast-conversion-operator: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-static-cast-conversion-operator)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-static-cast-conversion-operator/x86.s \
@@ -30659,7 +30881,8 @@ else
 	$(CC) -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-static-cast-conversion-operator/x86 \
 		$(TEST_OUT)/cxx-static-cast-conversion-operator/start-x86.o \
-		$(TEST_OUT)/cxx-static-cast-conversion-operator/x86-runtime.o
+		$(TEST_OUT)/cxx-static-cast-conversion-operator/x86-runtime.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-static-cast-conversion-operator/x86
 	$(CC) -c \
 		-o $(TEST_OUT)/cxx-static-cast-conversion-operator/start-x64.o \
@@ -30667,7 +30890,8 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-static-cast-conversion-operator/x64 \
 		$(TEST_OUT)/cxx-static-cast-conversion-operator/start-x64.o \
-		$(TEST_OUT)/cxx-static-cast-conversion-operator/x64.o
+		$(TEST_OUT)/cxx-static-cast-conversion-operator/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-static-cast-conversion-operator/x64
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-static-cast-conversion-operator/x64-o2.s \
@@ -30678,7 +30902,8 @@ else
 	$(CC) -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-static-cast-conversion-operator/x64-o2 \
 		$(TEST_OUT)/cxx-static-cast-conversion-operator/start-x64.o \
-		$(TEST_OUT)/cxx-static-cast-conversion-operator/x64-o2.o
+		$(TEST_OUT)/cxx-static-cast-conversion-operator/x64-o2.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-static-cast-conversion-operator/x64-o2
 	g++ -std=c++20 -Wall -Wextra -Werror \
 		-o $(TEST_OUT)/cxx-static-cast-conversion-operator/gcc-host \
