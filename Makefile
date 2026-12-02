@@ -21942,7 +21942,6 @@ else
 	$(CC) -m32 $(CFLAGS) -std=c11 \
 		-DRIN_ATOMIC_WAIT_RUNTIME_TEST_HOOKS \
 		-DRIN_USERSPACE -DRIN_HOST_LINUX_FUTEX_TEST \
-		-I$(RINOS_ROOT)/public-base/libs/libc \
 		-I$(RINOS_SDK_ROOT)/include \
 		-c $(RINOS_ROOT)/public-base/libs/libc/atomic_runtime_fallback.c \
 		-o $(TEST_OUT)/atomic-wait/runtime-host-x86.o

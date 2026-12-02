@@ -15569,21 +15569,13 @@ static void codegen_emit_global_init64_compat(
     add_func_def64(name, start);
     emit64_push_reg(mod, RBP);
     emit64_mov_reg_reg(mod, RBP, RSP);
-    for (size_t index = 0u; index < group_count; ++index) {
-        char group_name[64];
-        uint32_t call_offset;
-        int length = snprintf(group_name, sizeof(group_name),
-            "__rcc_global_init_priority_%05u",
-            (unsigned)groups[index].priority);
-        if (length < 0 || (size_t)length >= sizeof(group_name)) {
-            rcc_fatal("global initializer compatibility symbol exceeds limits");
-            return;
-        }
-        emit_byte(mod, 0xE8);
-        call_offset = code_offset(mod);
-        emit_dword(mod, 0u);
-        add_func_call_ref64(rcc_intern(group_name), call_offset);
-    }
+    /* Every priority group is also a .init_array entry, which the program
+     * loader runs once before main (crt0 walks __init_array_start..end).
+     * Calling the groups again here would construct each global a second
+     * time, so this compatibility symbol only exists for callers that name
+     * it; it performs no additional construction. */
+    (void)groups;
+    (void)group_count;
     emit64_mov_reg_imm32(mod, RAX, 0u);
     emit64_leave(mod);
     emit64_ret(mod);

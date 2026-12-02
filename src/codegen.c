@@ -25063,17 +25063,12 @@ static void codegen_emit_global_init32_compat(
     emit_push_reg(mod, EBP);
     emit_mov_reg_reg(mod, EBP, ESP);
     emit_static_stack_frame32(mod, 8);
-    for (size_t index = 0u; index < group_count; ++index) {
-        char group_name[64];
-        int length = snprintf(group_name, sizeof(group_name),
-            "__rcc_global_init_priority_%05u",
-            (unsigned)groups[index].priority);
-        if (length < 0 || (size_t)length >= sizeof(group_name)) {
-            rcc_fatal("global initializer compatibility symbol exceeds limits");
-            return;
-        }
-        gen_cxx_exception_call32(mod, rcc_intern(group_name));
-    }
+    /* Every priority group is also a .init_array entry, which the program
+     * loader runs once before main.  Calling the groups again here would
+     * construct each global a second time, so this symbol performs no extra
+     * construction. */
+    (void)groups;
+    (void)group_count;
     emit_mov_reg_imm(mod, EAX, 0u);
     emit_leave(mod);
     emit_ret(mod);
