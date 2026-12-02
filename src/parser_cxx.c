@@ -45,6 +45,13 @@ static CxxTemplate* find_class_template(const char* qualified_name);
 static CxxTemplate* find_alias_template(const char* qualified_name);
 static bool cxx_template_non_type_constant_value(const Expr* expression,
                                                  int64_t* value_out);
+static Type* cxx_concretize_template_id_type_depth(Type* type,
+                                                   SourceLoc loc,
+                                                   int depth);
+static Type* instantiate_class_template(CxxTemplate* tmpl, Type** arguments,
+                                        const int64_t* value_args,
+                                        const bool* value_present,
+                                        int argument_count, SourceLoc loc);
 static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                                       Type** arguments, int argument_count,
                                       const int64_t* value_args,
@@ -17876,6 +17883,255 @@ static CxxNamespace* get_or_create_namespace_definition(
     return ns;
 }
 
+/* A type produced by resolving a member-alias chain (for example
+ * typename Step<...>::type) can be a class-template-id whose arguments
+ * are fully concrete yet which was never instantiated: it carries no
+ * cxx_class and keeps a stale dependent flag, so later qualified
+ * member lookups through it fail.  When every argument is concrete,
+ * instantiate it here, in the parser's own instantiation flow, and
+ * use the instance type instead.  Any failure leaves the original
+ * type untouched. */
+static void cxx_concretize_expr_types(Expr* expression, SourceLoc loc,
+                                      int depth) {
+    if (!expression || depth > 24) return;
+    if (expression->type) {
+        expression->type = cxx_concretize_template_id_type_depth(
+            expression->type, loc, 0);
+    }
+    switch (expression->kind) {
+        case EXPR_POS: case EXPR_NEG: case EXPR_NOT: case EXPR_BITNOT:
+        case EXPR_ADDR: case EXPR_DEREF:
+        case EXPR_PREINC: case EXPR_PREDEC:
+        case EXPR_POSTINC: case EXPR_POSTDEC:
+            cxx_concretize_expr_types(expression->unary_operand, loc,
+                                      depth + 1);
+            break;
+        case EXPR_ADD: case EXPR_SUB: case EXPR_MUL: case EXPR_DIV:
+        case EXPR_MOD: case EXPR_BITAND: case EXPR_BITOR: case EXPR_BITXOR:
+        case EXPR_LSHIFT: case EXPR_RSHIFT:
+        case EXPR_EQ: case EXPR_NE: case EXPR_LT: case EXPR_GT:
+        case EXPR_LE: case EXPR_GE: case EXPR_SPACESHIP:
+        case EXPR_AND: case EXPR_OR: case EXPR_COMMA:
+            cxx_concretize_expr_types(expression->binary_lhs, loc, depth + 1);
+            cxx_concretize_expr_types(expression->binary_rhs, loc, depth + 1);
+            break;
+        case EXPR_COND:
+            cxx_concretize_expr_types(expression->cond_test, loc, depth + 1);
+            cxx_concretize_expr_types(expression->cond_then, loc, depth + 1);
+            cxx_concretize_expr_types(expression->cond_else, loc, depth + 1);
+            break;
+        case EXPR_CAST:
+            cxx_concretize_expr_types(expression->cast_expr, loc, depth + 1);
+            break;
+        case EXPR_MEMBER: case EXPR_PTR_MEMBER:
+            cxx_concretize_expr_types(expression->member_base, loc, depth + 1);
+            break;
+        case EXPR_INDEX:
+            cxx_concretize_expr_types(expression->index_base, loc, depth + 1);
+            cxx_concretize_expr_types(expression->index_expr, loc, depth + 1);
+            break;
+        default:
+            break;
+    }
+}
+
+static Type* cxx_concretize_template_id_type_depth(Type* type,
+                                                   SourceLoc loc,
+                                                   int depth) {
+    CxxTemplate* tmpl;
+    int count;
+    Type* arguments[64];
+    int64_t values[64];
+    bool present[64];
+    Type* instance;
+    bool saved_suppress;
+    int saved_error_count;
+    int saved_suppressed_count;
+
+    if (!type || type->cxx_class || !type->cxx_template) return type;
+    if (type->kind != TYPE_STRUCT && type->kind != TYPE_UNION) return type;
+    if (depth > 8) return type;
+    tmpl = type->cxx_template;
+    count = type->cxx_template_arg_count;
+    if (count <= 0 || count != tmpl->param_count || count > 64) return type;
+    if (!type->cxx_template_args) return type;
+    for (int index = 0; index < count; ++index) {
+        Type* argument = type->cxx_template_args[index];
+        const TemplateParam* parameter = &tmpl->params[index];
+        if (!argument) return type;
+        values[index] = 0;
+        present[index] = false;
+        if (parameter->kind == TPARAM_TYPE) {
+            /* A concrete instance type can carry a stale template
+             * parameter index copied from the pattern; a genuine
+             * placeholder has the index, no class, and a parameter
+             * context.  A class-less template-id argument is itself
+             * concretized first. */
+            if (argument->cxx_dependent_member_name ||
+                argument->cxx_dependent_member_chain) {
+                return type;
+            }
+            if (!argument->cxx_class) {
+                if (argument->cxx_template_param_index >= 0 &&
+                    argument->cxx_template_param_context) {
+                    return type;
+                }
+                if (argument->cxx_template) {
+                    argument = cxx_concretize_template_id_type_depth(
+                        argument, loc, depth + 1);
+                    if (!argument->cxx_class) return type;
+                } else if (argument->cxx_dependent) {
+                    return type;
+                }
+            }
+        } else if (parameter->kind == TPARAM_NONTYPE) {
+            Expr* value_expression = type->cxx_template_value_args
+                ? type->cxx_template_value_args[index] : NULL;
+            if (!value_expression) return type;
+            cxx_concretize_expr_types(value_expression, loc, 0);
+            if (!cxx_template_non_type_constant_value(
+                    value_expression, &values[index])) {
+                return type;
+            }
+            present[index] = true;
+        }
+        arguments[index] = argument;
+    }
+    saved_suppress = g_suppress_errors;
+    saved_error_count = g_error_count;
+    saved_suppressed_count = g_suppressed_error_count;
+    g_suppress_errors = true;
+    instance = instantiate_class_template(tmpl, arguments,
+                                          values, present, count, loc);
+    if (g_error_count != saved_error_count ||
+        g_suppressed_error_count != saved_suppressed_count || !instance ||
+        !instance->cxx_class) {
+        instance = NULL;
+    }
+    g_suppress_errors = saved_suppress;
+    g_error_count = saved_error_count;
+    g_suppressed_error_count = saved_suppressed_count;
+    return instance ? instance : type;
+}
+
+static Type* cxx_concretize_template_id_type(Type* type, SourceLoc loc) {
+    return cxx_concretize_template_id_type_depth(type, loc, 0);
+}
+
+/* A member-alias chain (typename Owner<...>::alias) whose target is
+ * itself a chain can be left unresolved by the parse-time typename
+ * resolution even when the owner is fully concrete: the recorded type
+ * keeps the dependent-member wrapper and no class, so later qualified
+ * lookups through the alias fail.  Drive one identity substitution
+ * with the owner's own bindings here, in the parser's flow; the
+ * member-chain resolution inside the substitution engine then
+ * resolves each hop.  Any failure or still-dependent result leaves
+ * the original type untouched. */
+static Type* cxx_resolve_dependent_chain_type_depth(Type* type,
+                                                    SourceLoc loc,
+                                                    int depth) {
+    CxxTemplate* tmpl;
+    Type* context_type;
+    int count;
+    Type* arguments[64];
+    int64_t values[64];
+    bool present[64];
+    Type* resolved;
+    bool saved_suppress;
+    int saved_error_count;
+    int saved_suppressed_count;
+
+    if (!type) return type;
+    if (!type->cxx_dependent_member_name &&
+        !type->cxx_dependent_alias_owner) {
+        return type;
+    }
+    if (depth > 8) return type;
+    /* The bindings for the identity substitution come from the chain
+     * type itself when it carries the owner's template arguments, and
+     * from the recorded alias owner when it does not (a chain such as
+     * step::remainder carries only the owner pointer). */
+    context_type = type;
+    while ((!context_type->cxx_template ||
+            context_type->cxx_template_arg_count <= 0 ||
+            !context_type->cxx_template_args) &&
+           context_type->cxx_dependent_alias_owner) {
+        context_type = context_type->cxx_dependent_alias_owner;
+    }
+    tmpl = context_type->cxx_template;
+    count = context_type->cxx_template_arg_count;
+    if (!tmpl || count <= 0 || count != tmpl->param_count || count > 64) {
+        return type;
+    }
+    if (!context_type->cxx_template_args) return type;
+    for (int index = 0; index < count; ++index) {
+        Type* argument = context_type->cxx_template_args[index];
+        const TemplateParam* parameter = &tmpl->params[index];
+        if (!argument) return type;
+        values[index] = 0;
+        present[index] = false;
+        if (parameter->kind == TPARAM_TYPE) {
+            if (argument->cxx_dependent_member_name ||
+                argument->cxx_dependent_member_chain ||
+                argument->cxx_dependent_alias_owner) {
+                /* An argument can itself be an unresolved member chain
+                 * (the recursion argument step::remainder in a divide
+                 * loop); resolve it first. */
+                argument = cxx_resolve_dependent_chain_type_depth(
+                    argument, loc, depth + 1);
+                if (argument->cxx_dependent_member_name ||
+                    argument->cxx_dependent_member_chain ||
+                    argument->cxx_dependent_alias_owner) {
+                    return type;
+                }
+            }
+            if (!argument->cxx_class) {
+                if (argument->cxx_template_param_index >= 0 &&
+                    argument->cxx_template_param_context) {
+                    return type;
+                }
+                if (argument->cxx_template) {
+                    argument = cxx_concretize_template_id_type(
+                        argument, loc);
+                    if (!argument->cxx_class) return type;
+                } else if (argument->cxx_dependent) {
+                    return type;
+                }
+            }
+        } else if (parameter->kind == TPARAM_NONTYPE) {
+            Expr* value_expression = context_type->cxx_template_value_args
+                ? context_type->cxx_template_value_args[index] : NULL;
+            if (!value_expression) return type;
+            cxx_concretize_expr_types(value_expression, loc, 0);
+            if (!cxx_template_non_type_constant_value(
+                    value_expression, &values[index])) {
+                return type;
+            }
+            present[index] = true;
+        }
+        arguments[index] = argument;
+    }
+    saved_suppress = g_suppress_errors;
+    saved_error_count = g_error_count;
+    saved_suppressed_count = g_suppressed_error_count;
+    g_suppress_errors = true;
+    resolved = substitute_template_type(tmpl, type, arguments, count,
+                                        values, present);
+    if (g_error_count != saved_error_count ||
+        g_suppressed_error_count != saved_suppressed_count || !resolved ||
+        resolved == type || resolved->cxx_dependent) {
+        resolved = NULL;
+    }
+    g_suppress_errors = saved_suppress;
+    g_error_count = saved_error_count;
+    g_suppressed_error_count = saved_suppressed_count;
+    return resolved ? resolved : type;
+}
+
+static Type* cxx_resolve_dependent_chain_type(Type* type, SourceLoc loc) {
+    return cxx_resolve_dependent_chain_type_depth(type, loc, 0);
+}
+
 static Decl* parse_cxx_using(AST* ast, CxxNamespace* ns) {
     SourceLoc loc = previous()->loc;
     const char* name;
@@ -17927,6 +18183,8 @@ static Decl* parse_cxx_using(AST* ast, CxxNamespace* ns) {
         if (!alias_type) {
             rcc_error(loc, "using-alias requires a type");
         } else {
+            alias_type = cxx_resolve_dependent_chain_type(alias_type, loc);
+            alias_type = cxx_concretize_template_id_type(alias_type, loc);
             rcc_parser_define_type(local_name->value.str_val, alias_type);
             alias_declaration = decl_typedef(
                 local_name->value.str_val, alias_type, loc);
@@ -25367,6 +25625,19 @@ static bool cxx_type_references_template_context(
                 tmpl, type->cxx_template_args[index], depth + 1u)) {
             return true;
         }
+        /* A non-type argument's carrier type is the parameter's declared
+         * type, which never mentions the parameters itself; the reference
+         * lives in the argument's value expression (for example
+         * wide_h<A::low * 2> in an alias target).  Missing it makes the
+         * eager pattern-alias resolution record the target with the
+         * member template's parameters still in place, and no later
+         * substitution ever rebinds them. */
+        if (type->cxx_template_value_args &&
+            type->cxx_template_value_args[index] &&
+            cxx_expression_is_dependent(
+                type->cxx_template_value_args[index], tmpl)) {
+            return true;
+        }
     }
     return false;
 }
@@ -26186,6 +26457,47 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
              * itself the nested-name owner even though it has no single
              * template-parameter index. */
             owner = type;
+        } else if (type->cxx_dependent_alias_owner) {
+            /* A member chain recorded with an explicit alias owner
+             * (step::remainder, where step is itself a member alias of
+             * the class being instantiated) carries no parameter index
+             * and no template of its own; the owner is the recorded
+             * alias-owner type.  Substitute that owner with the current
+             * bindings and resolve through it; if it stays dependent,
+             * keep the chain as it is. */
+            /* Only a substitution with fully concrete bindings (a real
+             * instantiation) may resolve through the alias owner; with
+             * pattern-level bindings the resolution would run against
+             * the pattern instance, whose members are not the ones
+             * being named, and must keep deferring as before. */
+            bool bindings_concrete = tmpl != NULL;
+            for (int index = 0; bindings_concrete && tmpl &&
+                 index < tmpl->param_count && index < argument_count;
+                 ++index) {
+                if (tmpl->params[index].kind == TPARAM_TYPE) {
+                    if (!arguments || !arguments[index] ||
+                        cxx_type_pattern_contains_dependent_component(
+                            arguments[index], 0u)) {
+                        bindings_concrete = false;
+                    }
+                } else if (tmpl->params[index].kind == TPARAM_NONTYPE) {
+                    if (!value_present || !value_present[index]) {
+                        bindings_concrete = false;
+                    }
+                }
+            }
+            if (!bindings_concrete) return type;
+            Type* alias_owner = substitute_template_type(
+                tmpl, type->cxx_dependent_alias_owner, arguments,
+                argument_count, value_args, value_present);
+            if (!alias_owner || alias_owner->cxx_dependent ||
+                !alias_owner->cxx_class ||
+                !alias_owner->cxx_class->has_definition ||
+                (tmpl && alias_owner->cxx_class ==
+                     tmpl->active_class_instance)) {
+                return type;
+            }
+            owner = alias_owner;
         }
         if (!owner) return type;
         if (owner == type || type->cxx_template_arg_count > 0) {
@@ -26234,6 +26546,79 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
             return substitute_template_type(
                 tmpl, nested_type, arguments, argument_count,
                 value_args, value_present);
+        }
+        /* The named member may be an ordinary nested class of the owner
+         * rather than an alias: a partial specialization can provide a
+         * member as a nested class where the primary template used an
+         * alias (ratio's divide_bits, whose terminal specialization's
+         * `type` is a nested struct), and the alias-only path above
+         * cannot see it.  Ordinary nested classes live in the owner's
+         * nested-template registry as zero-parameter declarations;
+         * instantiate the one belonging to this owner, mirroring the
+         * parse-time typename resolution, then continue along any
+         * remaining path components through its aliases. */
+        if (owner->cxx_class && !inherited_alias_ambiguous &&
+            type->cxx_dependent_member_name) {
+            const char* member_path = type->cxx_dependent_member_name;
+            const char* separator = strstr(member_path, "::");
+            const char* first_name = member_path;
+            char* first_component = NULL;
+            if (separator) {
+                size_t first_length = (size_t)(separator - member_path);
+                first_component = ast_arena_alloc(first_length + 1u);
+                memcpy(first_component, member_path, first_length);
+                first_component[first_length] = '\0';
+                first_name = first_component;
+            }
+            CxxNestedClassTemplate* nested_entry =
+                cxx_class_find_nested_template(owner->cxx_class, first_name);
+            if (nested_entry && nested_entry->declaration &&
+                nested_entry->declaration->kind == TMPL_CLASS &&
+                nested_entry->declaration->param_count == 0) {
+                if (!cxx_nested_class_template_accessible(
+                        nested_entry, owner->cxx_class, access_context)) {
+                    inherited_alias_accessible = false;
+                } else {
+                    Type* nested_class_type = NULL;
+                    if (!nested_entry->declaration->enclosing_template) {
+                        nested_class_type =
+                            nested_entry->declaration->templated_class
+                                ? nested_entry->declaration->templated_class
+                                      ->type
+                                : NULL;
+                    } else {
+                        CxxClass* nested_instance =
+                            rcc_cxx_instantiate_class_template_for_owner(
+                                nested_entry->declaration, NULL, NULL, NULL,
+                                0, owner->cxx_class,
+                                parser.cur ? parser.cur->loc
+                                           : (SourceLoc){"<template>", 0, 0});
+                        nested_class_type = nested_instance
+                            ? nested_instance->type : NULL;
+                    }
+                    if (nested_class_type && !separator) {
+                        return substitute_template_type(
+                            tmpl, nested_class_type, arguments,
+                            argument_count, value_args, value_present);
+                    }
+                    if (nested_class_type && nested_class_type->cxx_class &&
+                        separator) {
+                        Type* continuation = NULL;
+                        bool continuation_ambiguous = false;
+                        bool continuation_accessible = false;
+                        if (cxx_class_resolve_nested_type_path(
+                                nested_class_type->cxx_class, separator + 2,
+                                access_context, &continuation,
+                                &continuation_ambiguous,
+                                &continuation_accessible) &&
+                            continuation) {
+                            return substitute_template_type(
+                                tmpl, continuation, arguments,
+                                argument_count, value_args, value_present);
+                        }
+                    }
+                }
+            }
         }
         if (!inherited_alias_accessible) {
             rcc_error(parser.cur ? parser.cur->loc
@@ -33454,7 +33839,22 @@ static bool cxx_expression_is_dependent(
             const char* member_name = strrchr(expression->ident_name, ':');
             member_name = member_name ? member_name + 1
                                       : expression->ident_name;
-            for (CxxClass* cls = active_class; cls;
+            /* The class being parsed is one candidate owner, but an
+             * expression formed inside another class template (a member
+             * alias target such as ratio's `ratio<num, den>`, rechecked
+             * while a different template is being parsed) names the
+             * statics of its own template's class; those are just as
+             * value-dependent, and missing them lets the eager
+             * pattern-alias resolution record the target with the
+             * owner's statics still unbound. */
+            CxxClass* context_class = expression_template
+                ? (expression_template->templated_class
+                       ? expression_template->templated_class
+                       : expression_template->class_def)
+                : NULL;
+            CxxClass* chain_heads[2] = { active_class, context_class };
+            for (int chain_index = 0; chain_index < 2; ++chain_index) {
+            for (CxxClass* cls = chain_heads[chain_index]; cls;
                  cls = cls->enclosing_class) {
                 bool class_is_pattern = false;
                 for (const CxxTemplate* scope = expression_template; scope;
@@ -33486,6 +33886,7 @@ static bool cxx_expression_is_dependent(
                         return true;
                     }
                 }
+            }
             }
         }
         /* An identifier bound to a parameter or local whose declared
@@ -34544,10 +34945,28 @@ static Type* cxx_instantiate_dependent_class_template(
                          (pattern->cxx_template_arg_count > 0 &&
                           !pattern->cxx_template) ||
                          pattern->cxx_dependent_decltype_expr)) {
-                        Type* resolved_pattern = substitute_template_type(
+                        /* Substituting the pattern is a viability probe
+                         * for this specialization: a member of the
+                         * substituted type may not exist (an
+                         * enable_if_t<false> argument, say), which means
+                         * the specialization does not match, not that the
+                         * program is ill-formed.  Run it suppressed and
+                         * treat any diagnostic it raised as a non-match,
+                         * like the folded-alias probe above. */
+                        bool suppress_before = g_suppress_errors;
+                        int suppressed_before = g_suppressed_error_count;
+                        Type* resolved_pattern;
+                        g_suppress_errors = true;
+                        resolved_pattern = substitute_template_type(
                             specialization, pattern, candidate_arguments,
                             specialization->param_count, candidate_values,
                             candidate_value_present);
+                        g_suppress_errors = suppress_before;
+                        if (g_suppressed_error_count != suppressed_before) {
+                            g_suppressed_error_count = suppressed_before;
+                            matches = false;
+                            break;
+                        }
                         if (!resolved_pattern) {
                             matches = false;
                             break;
@@ -36604,7 +37023,7 @@ static bool cxx_function_template_resolve_class_static_integer(
  * substitution; this pass replaces only `T::member` and `T::function(...)`
  * forms, leaving the general constant-expression evaluator responsible for
  * arithmetic, casts, and conditional expressions. */
-static bool cxx_function_template_resolve_dependent_static_integer_members(
+static bool cxx_function_template_resolve_dependent_static_integer_members_impl(
     Expr** expression_pointer, CxxTemplate* function_template,
     Type** arguments, const int64_t* values, const bool* value_present,
     unsigned depth) {
@@ -36651,18 +37070,30 @@ static bool cxx_function_template_resolve_dependent_static_integer_members(
             if (declaration && lookup.accessible && !lookup.ambiguous &&
                 declaration->kind == DECL_VAR &&
                 declaration->var_is_constexpr && declaration->var_init &&
+                !declaration->var_is_being_constant_evaluated &&
                 declaration->type && type_is_integer(declaration->type)) {
-                Expr* initializer = cxx_template_clone_expr_with_values(
+                /* Resolving this member clones and resolves its
+                 * initializer, which can name the same member again
+                 * through a chain of other classes' initializers
+                 * resolved under this template; refuse the re-entry
+                 * instead of recursing on a value that is already
+                 * being computed. */
+                Expr* initializer;
+                int64_t value;
+                bool resolved;
+                declaration->var_is_being_constant_evaluated = true;
+                initializer = cxx_template_clone_expr_with_values(
                     function_template, declaration->var_init, arguments,
                     function_template->param_count, values, value_present);
-                int64_t value;
-                if (!initializer ||
-                    !cxx_function_template_resolve_dependent_static_integer_members(
+                resolved = initializer &&
+                    cxx_function_template_resolve_dependent_static_integer_members(
                         &initializer, function_template, arguments, values,
-                        value_present, depth + 1u) ||
-                    !eval_template_integer_expression(
+                        value_present, depth + 1u) &&
+                    eval_template_integer_expression(
                         initializer, function_template, values,
-                        value_present, &value)) {
+                        value_present, &value);
+                declaration->var_is_being_constant_evaluated = false;
+                if (!resolved) {
                     return false;
                 }
                 Expr* replacement = expr_int(value, expression->loc);
@@ -36691,6 +37122,8 @@ static bool cxx_function_template_resolve_dependent_static_integer_members(
         if (!owner && function_template->kind == TMPL_CLASS &&
             function_template->templated_class &&
             !strstr(expression->ident_name, "::") &&
+            (!expression->cxx_template_context ||
+             expression->cxx_template_context == function_template) &&
             cxx_template_class_declares_member_name(
                 function_template->templated_class,
                 expression->ident_name)) {
@@ -36714,18 +37147,24 @@ static bool cxx_function_template_resolve_dependent_static_integer_members(
             if (declaration && accessible && !lookup.ambiguous &&
                 declaration->kind == DECL_VAR &&
                 declaration->var_is_constexpr && declaration->var_init &&
+                !declaration->var_is_being_constant_evaluated &&
                 declaration->type && type_is_integer(declaration->type)) {
-                Expr* initializer = cxx_template_clone_expr_with_values(
+                Expr* initializer;
+                int64_t value;
+                bool resolved;
+                declaration->var_is_being_constant_evaluated = true;
+                initializer = cxx_template_clone_expr_with_values(
                     function_template, declaration->var_init, arguments,
                     function_template->param_count, values, value_present);
-                int64_t value;
-                if (!initializer ||
-                    !cxx_function_template_resolve_dependent_static_integer_members(
+                resolved = initializer &&
+                    cxx_function_template_resolve_dependent_static_integer_members(
                         &initializer, function_template, arguments, values,
-                        value_present, depth + 1u) ||
-                    !eval_template_integer_expression(
+                        value_present, depth + 1u) &&
+                    eval_template_integer_expression(
                         initializer, function_template, values,
-                        value_present, &value)) {
+                        value_present, &value);
+                declaration->var_is_being_constant_evaluated = false;
+                if (!resolved) {
                     return false;
                 }
                 Expr* replacement = expr_int(value, expression->loc);
@@ -36877,6 +37316,37 @@ static bool cxx_function_template_resolve_dependent_static_integer_members(
         default:
             return true;
     }
+}
+
+static bool cxx_function_template_resolve_dependent_static_integer_members_impl(
+    Expr** expression_pointer, CxxTemplate* function_template,
+    Type** arguments, const int64_t* values, const bool* value_present,
+    unsigned depth);
+
+/* The resolver recurses through the AST engine's substitution and
+ * clone helpers, which re-enter it with the depth reset to zero, so
+ * the depth parameter alone cannot bound a resolution cycle (a static
+ * member whose initializer, resolved under an unrelated template,
+ * names a static of that template with the same name as one of its
+ * own, for example).  Count every entry in one shared budget and
+ * refuse resolutions that exhaust it; callers treat refusal as
+ * "not resolved" and defer, which is always preferable to recursing
+ * until the stack overflows. */
+static unsigned cxx_static_member_resolution_entries = 0u;
+
+static bool cxx_function_template_resolve_dependent_static_integer_members(
+    Expr** expression_pointer, CxxTemplate* function_template,
+    Type** arguments, const int64_t* values, const bool* value_present,
+    unsigned depth) {
+    bool resolved;
+    if (cxx_static_member_resolution_entries >= 256u) return false;
+    ++cxx_static_member_resolution_entries;
+    resolved =
+        cxx_function_template_resolve_dependent_static_integer_members_impl(
+            expression_pointer, function_template, arguments, values,
+            value_present, depth);
+    --cxx_static_member_resolution_entries;
+    return resolved;
 }
 
 bool rcc_parser_cxx_resolve_dependent_static_integer_members(
