@@ -1663,6 +1663,18 @@ static bool cxx_paren_looks_like_function_parameters(void) {
     }
     if (token->type == TOK_LPAREN && token->next &&
         token->next->type == TOK_IDENT) {
+        /* A pointer-to-member declarator `(Class::*` (possibly with
+         * nested qualifiers, `(A::B::*`) is a function-parameter
+         * declarator such as `void (Middle::*)() noexcept`. */
+        Token* scan = token->next;
+        while (scan && scan->type == TOK_IDENT && scan->next &&
+               scan->next->type == TOK_SCOPE && scan->next->next) {
+            if (scan->next->next->type == TOK_STAR) return true;
+            scan = scan->next->next;
+        }
+    }
+    if (token->type == TOK_LPAREN && token->next &&
+        token->next->type == TOK_IDENT) {
         /* `Type (name)` followed by `)`, `,`, `[` or `=` is a
          * parenthesized declarator.  Anything else after the name — a
          * call's `(` or a qualified name's `::` — means the parentheses

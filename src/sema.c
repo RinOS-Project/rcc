@@ -14774,11 +14774,15 @@ static bool sema_eval_constexpr_scalar_expr_unadjusted(
                            expression->call_func->ident_name &&
                            !strstr(expression->call_func->ident_name,
                                    "::")) {
+                    /* An unqualified name that is not a static member is
+                     * a variable holding a function pointer, such as a
+                     * local `auto pointer = &function;`.  Evaluate its
+                     * value below instead of rejecting the call. */
                     function = sema_constexpr_context_static_member(
                         expression->call_func->ident_name,
                         expression->call_args);
-                    if (!function) return false;
-                } else {
+                }
+                if (!function) {
                     Expr* function_pointer_expression =
                         expression->call_func;
                     SemaConstexprScalar function_pointer;

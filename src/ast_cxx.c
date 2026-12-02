@@ -16487,9 +16487,24 @@ static Expr* template_clone_expr(CxxTemplate* tmpl, Expr* expression,
                      requirement; requirement = requirement->next) {
                     TypeList* requirement_copy = ast_arena_alloc(
                         sizeof(*requirement_copy));
-                    requirement_copy->type = template_substitute_type(
-                        tmpl, requirement->type, args, arg_count,
-                        value_args, value_present);
+                    /* A type requirement that names a missing nested type
+                     * is not satisfied; it is not a hard error of the
+                     * enclosing template.  Substitute under suppression and
+                     * record the failure as an unresolved requirement, which
+                     * the requires-expression check evaluates to false. */
+                    {
+                        int suppressed_before = g_suppressed_error_count;
+                        bool suppress_before = g_suppress_errors;
+                        g_suppress_errors = true;
+                        requirement_copy->type = template_substitute_type(
+                            tmpl, requirement->type, args, arg_count,
+                            value_args, value_present);
+                        g_suppress_errors = suppress_before;
+                        if (g_suppressed_error_count != suppressed_before) {
+                            g_suppressed_error_count = suppressed_before;
+                            requirement_copy->type = NULL;
+                        }
+                    }
                     requirement_copy->loc = requirement->loc;
                     requirement_copy->next = NULL;
                     *tail = requirement_copy;
