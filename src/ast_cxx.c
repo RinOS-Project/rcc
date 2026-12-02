@@ -11963,6 +11963,46 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                                   &nested_values[nested_count]);
                     }
                 }
+                if (!value_resolved && parameter->has_default &&
+                    value_expression->cxx_template_context != tmpl) {
+                    /* A defaulted argument of the nested template itself
+                     * (ratio_lcm_product's `Overflow`, say) is written in
+                     * the nested template's own context: its parameter
+                     * names bind to the arguments already substituted
+                     * for this template-id, not to the outer template's
+                     * parameters.  Clone and evaluate it with the nested
+                     * bindings accumulated so far. */
+                    Expr* nested_expression = template_clone_expr(
+                        nested_class_template, value_expression,
+                        nested_arguments, nested_count, nested_values,
+                        nested_value_present);
+                    bool nested_resolved = nested_expression &&
+                        rcc_parser_cxx_resolve_dependent_static_integer_members(
+                            &nested_expression, nested_class_template,
+                            nested_arguments, nested_values,
+                            nested_value_present, 0u);
+                    if (nested_resolved) {
+                        nested_resolved =
+                            rcc_parser_cxx_eval_template_integer_expression(
+                                nested_expression, nested_class_template,
+                                nested_values, nested_value_present,
+                                &nested_values[nested_count]);
+                        if (!nested_resolved) {
+                            nested_resolved = parameter->is_auto
+                                ? rcc_parser_cxx_template_non_type_constant_value(
+                                      nested_expression,
+                                      &nested_values[nested_count])
+                                : rcc_parser_cxx_template_non_type_constant_value_as_type(
+                                      nested_expression,
+                                      non_type_argument_type,
+                                      &nested_values[nested_count]);
+                        }
+                    }
+                    if (nested_resolved) {
+                        substituted_expression = nested_expression;
+                        value_resolved = true;
+                    }
+                }
                 if (!value_resolved && tmpl &&
                     (tmpl->kind == TMPL_FUNCTION ||
                      (substituted_expression &&
@@ -14406,6 +14446,112 @@ static GenericAssociation* template_clone_associations(
     return result;
 }
 
+/* Bind the bare identifiers in a static member initializer to the
+ * static members of the class the initializer belongs to.  The parser
+ * leaves such names unresolved (semantic analysis binds them later,
+ * with the class context), and the plain integer evaluator would
+ * otherwise resolve them through a global leaf-name search, binding
+ * e.g. the `da` in one ratio instance's `den = da / g` to the first
+ * registered ratio instance's `da` and folding a wrong constant.
+ * A name that is not a static member of the owner keeps its existing
+ * resolution. */
+static void template_bind_static_member_idents(CxxClass* owner,
+                                               Expr* expression) {
+    if (!owner || !expression) return;
+    switch (expression->kind) {
+        case EXPR_INT_LIT:
+        case EXPR_FLOAT_LIT:
+        case EXPR_CHAR_LIT:
+        case EXPR_STRING_LIT:
+        case EXPR_CXX_THIS:
+            /* Leaf payloads alias the binary/conditional fields in the
+             * expression union; never walk them as subexpressions. */
+            return;
+        case EXPR_IDENT: {
+            Decl* declaration;
+            if (expression->ident_decl || !expression->ident_name) return;
+            declaration = NULL;
+            for (struct CxxMember* member = owner->members; member;
+                 member = member->next) {
+                Decl* candidate = member->decl;
+                const char* declared_name;
+                if (!member->is_static || member->method || !candidate ||
+                    candidate->kind != DECL_VAR || !candidate->name) {
+                    continue;
+                }
+                declared_name = strrchr(candidate->name, ':');
+                declared_name = declared_name &&
+                        declared_name > candidate->name &&
+                        declared_name[-1] == ':'
+                    ? declared_name + 1 : candidate->name;
+                if (strcmp(declared_name, expression->ident_name) == 0) {
+                    declaration = candidate;
+                    break;
+                }
+            }
+            if (declaration) expression->ident_decl = declaration;
+            return;
+        }
+        case EXPR_POS:
+        case EXPR_NEG:
+        case EXPR_NOT:
+        case EXPR_BITNOT:
+        case EXPR_ADDR:
+        case EXPR_DEREF:
+        case EXPR_PREINC:
+        case EXPR_PREDEC:
+        case EXPR_POSTINC:
+        case EXPR_POSTDEC:
+        case EXPR_SIZEOF:
+        case EXPR_ALIGNOF:
+        case EXPR_NOEXCEPT:
+        case EXPR_CXX_TYPEID:
+            template_bind_static_member_idents(
+                owner, expression->unary_operand);
+            return;
+        case EXPR_CAST:
+            template_bind_static_member_idents(
+                owner, expression->cast_expr);
+            return;
+        case EXPR_MEMBER:
+        case EXPR_PTR_MEMBER:
+            template_bind_static_member_idents(
+                owner, expression->member_base);
+            return;
+        case EXPR_INDEX:
+            template_bind_static_member_idents(
+                owner, expression->index_base);
+            template_bind_static_member_idents(
+                owner, expression->index_expr);
+            return;
+        case EXPR_CALL:
+            template_bind_static_member_idents(
+                owner, expression->call_func);
+            for (ExprList* argument = expression->call_args; argument;
+                 argument = argument->next) {
+                template_bind_static_member_idents(owner, argument->expr);
+            }
+            return;
+        default:
+            if (expression->binary_lhs || expression->binary_rhs) {
+                template_bind_static_member_idents(
+                    owner, expression->binary_lhs);
+                template_bind_static_member_idents(
+                    owner, expression->binary_rhs);
+            }
+            if (expression->cond_test || expression->cond_then ||
+                expression->cond_else) {
+                template_bind_static_member_idents(
+                    owner, expression->cond_test);
+                template_bind_static_member_idents(
+                    owner, expression->cond_then);
+                template_bind_static_member_idents(
+                    owner, expression->cond_else);
+            }
+            return;
+    }
+}
+
 static bool template_eval_dependent_static_member(
     CxxTemplate* tmpl, Expr* expression, Type** args, int arg_count,
     int64_t* value, Type** value_type) {
@@ -14453,6 +14599,20 @@ static bool template_eval_dependent_static_member(
                     is_constexpr = true;
                     break;
                 }
+            }
+            /* Bind the initializer's bare identifiers to the owner
+             * class's own statics before folding: the plain evaluator
+             * otherwise resolves an unbound name through its leaf-name
+             * search, which can pick an unrelated template instance's
+             * statics and fold a wrong constant (ratio's `da` read
+             * from the atto instance, say).  The fold itself must
+             * still be attempted unconditionally: declining it leaves
+             * the member unfolded, and downstream constant evaluation
+             * then defers checks it should perform (a concrete false
+             * static_assert would pass silently). */
+            if (is_constexpr) {
+                template_bind_static_member_idents(
+                    owner_class, field->initializer);
             }
             if (is_constexpr &&
                 expr_eval_integer_constant(field->initializer, value)) {

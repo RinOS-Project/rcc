@@ -3595,6 +3595,7 @@ static void define_cxx_feature_test_macros(Preprocessor* pp) {
     }
     if (standard >= 20) {
         pp_define(pp, "__cpp_aggregate_paren_init", "201902L");
+        pp_define(pp, "__cpp_impl_coroutine", "201902L");
         pp_define(pp, "__cpp_consteval", "201811L");
         pp_define(pp, "__cpp_constinit", "201907L");
         pp_define(pp, "__cpp_concepts", "201907L");
