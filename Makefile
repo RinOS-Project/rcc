@@ -312,6 +312,40 @@ CXX_HOST_EXCEPTION_RUNTIME_I686 = \
 	$(TEST_OUT)/cxx-host-exception-runtime-$(HOST_BUILD_TAG)-i686.o
 CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686 = \
 	$(TEST_OUT)/cxx-static-reference-guard-runtime-$(HOST_BUILD_TAG)-i686.o
+# libc++ allocation runtime for freestanding host links whose start file
+# provides rin_malloc, rin_free and abort; operator new reaches the runtime.
+CXX_NEW_RUNTIME_FREESTANDING_I686 = \
+	$(TEST_OUT)/cxx-new-runtime-$(HOST_BUILD_TAG)-i686.o \
+	$(TEST_OUT)/cxx-new-hooks-$(HOST_BUILD_TAG)-i686.o
+CXX_NEW_RUNTIME_FREESTANDING_X64 = \
+	$(TEST_OUT)/cxx-new-runtime-$(HOST_BUILD_TAG)-x64.o \
+	$(TEST_OUT)/cxx-new-hooks-$(HOST_BUILD_TAG)-x64.o
+
+$(TEST_OUT)/cxx-new-runtime-$(HOST_BUILD_TAG)-i686.o: \
+	../../libs/libcxx/new_runtime.c
+	$(call MKDIR_P,$(TEST_OUT))
+	$(CC) -m32 -c -ffreestanding -fno-builtin -fno-stack-protector \
+		-fno-pic -fno-pie -I$(RINOS_SDK_ROOT)/include \
+		-I../../libs/libcxx -o $@ ../../libs/libcxx/new_runtime.c
+
+$(TEST_OUT)/cxx-new-hooks-$(HOST_BUILD_TAG)-i686.o: \
+	tests/cxx_new_delete_runtime_hooks.c
+	$(call MKDIR_P,$(TEST_OUT))
+	$(CC) -m32 -c -ffreestanding -fno-builtin -fno-stack-protector \
+		-fno-pic -fno-pie -o $@ tests/cxx_new_delete_runtime_hooks.c
+
+$(TEST_OUT)/cxx-new-runtime-$(HOST_BUILD_TAG)-x64.o: \
+	../../libs/libcxx/new_runtime.c
+	$(call MKDIR_P,$(TEST_OUT))
+	$(CC) -c -ffreestanding -fno-builtin -fno-stack-protector \
+		-fno-pic -fno-pie -I$(RINOS_SDK_ROOT)/include \
+		-I../../libs/libcxx -o $@ ../../libs/libcxx/new_runtime.c
+
+$(TEST_OUT)/cxx-new-hooks-$(HOST_BUILD_TAG)-x64.o: \
+	tests/cxx_new_delete_runtime_hooks.c
+	$(call MKDIR_P,$(TEST_OUT))
+	$(CC) -c -ffreestanding -fno-builtin -fno-stack-protector \
+		-fno-pic -fno-pie -o $@ tests/cxx_new_delete_runtime_hooks.c
 ifeq ($(OS),Windows_NT)
 CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES = $(CXX_HOST_EXCEPTION_RUNTIME)
 else
@@ -6279,7 +6313,8 @@ else
 endif
 	@echo "C++ shared virtual-base member dispatch test completed"
 
-test-cxx-destructor-body: $(RCXX_TARGET)
+test-cxx-destructor-body: $(RCXX_TARGET) \
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-destructor-body)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-destructor-body,test,cxx_destructor_body.cpp)
@@ -6294,7 +6329,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-destructor-body/x86 \
 		$(TEST_OUT)/cxx-destructor-body/start-x86.o \
-		$(TEST_OUT)/cxx-destructor-body/x86.o
+		$(TEST_OUT)/cxx-destructor-body/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-destructor-body/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-destructor-body/x64.s \
@@ -6307,7 +6343,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-destructor-body/x64 \
 		$(TEST_OUT)/cxx-destructor-body/start-x64.o \
-		$(TEST_OUT)/cxx-destructor-body/x64.o
+		$(TEST_OUT)/cxx-destructor-body/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-destructor-body/x64
 endif
 	@echo "C++ explicit destructor body and lifetime tests completed"
