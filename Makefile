@@ -322,27 +322,27 @@ CXX_NEW_RUNTIME_FREESTANDING_X64 = \
 	$(TEST_OUT)/cxx-new-hooks-$(HOST_BUILD_TAG)-x64.o
 
 $(TEST_OUT)/cxx-new-runtime-$(HOST_BUILD_TAG)-i686.o: \
-	../../libs/libcxx/new_runtime.c
+	../../libs/libcxx/new_runtime.c Makefile
 	$(call MKDIR_P,$(TEST_OUT))
 	$(CC) -m32 -c -ffreestanding -fno-builtin -fno-stack-protector \
 		-fno-pic -fno-pie -I$(RINOS_SDK_ROOT)/include \
 		-I../../libs/libcxx -o $@ ../../libs/libcxx/new_runtime.c
 
 $(TEST_OUT)/cxx-new-hooks-$(HOST_BUILD_TAG)-i686.o: \
-	tests/cxx_new_delete_runtime_hooks.c
+	tests/cxx_new_delete_runtime_hooks.c Makefile
 	$(call MKDIR_P,$(TEST_OUT))
 	$(CC) -m32 -c -ffreestanding -fno-builtin -fno-stack-protector \
 		-fno-pic -fno-pie -o $@ tests/cxx_new_delete_runtime_hooks.c
 
 $(TEST_OUT)/cxx-new-runtime-$(HOST_BUILD_TAG)-x64.o: \
-	../../libs/libcxx/new_runtime.c
+	../../libs/libcxx/new_runtime.c Makefile
 	$(call MKDIR_P,$(TEST_OUT))
 	$(CC) -c -ffreestanding -fno-builtin -fno-stack-protector \
 		-fPIE -I$(RINOS_SDK_ROOT)/include \
 		-I../../libs/libcxx -o $@ ../../libs/libcxx/new_runtime.c
 
 $(TEST_OUT)/cxx-new-hooks-$(HOST_BUILD_TAG)-x64.o: \
-	tests/cxx_new_delete_runtime_hooks.c
+	tests/cxx_new_delete_runtime_hooks.c Makefile
 	$(call MKDIR_P,$(TEST_OUT))
 	$(CC) -c -ffreestanding -fno-builtin -fno-stack-protector \
 		-fPIE -o $@ tests/cxx_new_delete_runtime_hooks.c
