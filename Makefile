@@ -12634,7 +12634,7 @@ endif
 	@echo "RCC++ dependent template-template value diagnostics completed"
 
 test-cxx-conversion-operator-posix: $(RCXX_TARGET) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686) \
 	test-cxx-conversion-reference-ranking-ambiguous \
 	test-cxx-conversion-distinct-user-sequences
 	$(call MKDIR_P,$(TEST_OUT)/cxx-conversion-operator)
@@ -16240,7 +16240,7 @@ test-cxx-selection-init-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I68
 	@echo "C++ selection-statement initializer tests completed"
 
 test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686) \
 	$(CXX_STATIC_REFERENCE_GUARD_RUNTIME) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-aggregate-paren-init)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -o \
