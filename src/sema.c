@@ -41936,7 +41936,7 @@ static void sema_cxx_synthesize_default_constructor_initializer(
     Expr* initializer = NULL;
     bool needs_initialization = false;
     bool supported = true;
-    int array_element_budget = 4096;
+    int array_element_budget = 65536;
     if (!declaration || !type || declaration->var_init ||
         declaration->storage == STORAGE_EXTERN) {
         return;
