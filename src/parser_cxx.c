@@ -17965,6 +17965,12 @@ static Type* cxx_concretize_template_id_type_depth(Type* type,
     int saved_suppressed_count;
 
     if (!type || type->cxx_class || !type->cxx_template) return type;
+    /* A template-id still dependent on its nested-name owner (for
+     * example OP<V...>::template Inner<short>) has no concrete
+     * owner to instantiate against: concretizing it with the owner
+     * dropped would mint an unrelated instance. */
+    if (type->cxx_dependent_class_template_owner ||
+        type->cxx_dependent_member_name) return type;
     if (type->kind != TYPE_STRUCT && type->kind != TYPE_UNION) return type;
     if (depth > 8) return type;
     tmpl = type->cxx_template;
@@ -18030,6 +18036,14 @@ static Type* cxx_concretize_template_id_type_depth(Type* type,
     return instance ? instance : type;
 }
 
+/* A class-template specialization still dependent on its nested-name
+ * owner (OP<Ts...>::template Inner<X>) names members of the pattern, not
+ * of any concrete class: its members resolve only after substitution. */
+static bool cxx_type_is_owner_dependent_instance(const Type* type) {
+    return type && type->cxx_dependent &&
+        type->cxx_dependent_class_template_owner != NULL;
+}
+
 static Type* cxx_concretize_template_id_type(Type* type, SourceLoc loc) {
     return cxx_concretize_template_id_type_depth(type, loc, 0);
 }
@@ -18077,6 +18091,13 @@ static Type* cxx_resolve_dependent_chain_type_depth(Type* type,
     tmpl = context_type->cxx_template;
     count = context_type->cxx_template_arg_count;
     if (!tmpl || count <= 0 || count != tmpl->param_count || count > 64) {
+        return type;
+    }
+    /* The identity substitution below binds only this template's own
+     * arguments; a nested-name owner still dependent on an enclosing
+     * template's arguments cannot be bound that way. */
+    if (context_type->cxx_dependent_class_template_owner &&
+        context_type->cxx_dependent) {
         return type;
     }
     if (!context_type->cxx_template_args) return type;
@@ -27257,6 +27278,14 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                     }
                     int enclosing_pack_end = enclosing_pack_offset +
                         enclosing_pack_trailing_count;
+                    if (enclosing_pack_end > argument_count &&
+                        argument_count <= tmpl->param_count) {
+                        /* Only this template's own arguments are bound (a
+                         * pattern-level substitution with no enclosing
+                         * class arguments).  The expansion stays dependent
+                         * until the enclosing class is instantiated. */
+                        return type;
+                    }
                     if (enclosing_pack_end > argument_count ||
                         (argument_count > 0 && !arguments)) {
                         rcc_error((SourceLoc){"<template>", 0, 0},
@@ -58242,6 +58271,7 @@ static Type* parse_cxx_type_spec(void) {
             } else {
                 CxxClass* owner_class = owner_type->cxx_class;
                 if (!owner_class && owner_type->cxx_template &&
+                    !cxx_type_is_owner_dependent_instance(owner_type) &&
                     owner_type->cxx_template->kind == TMPL_CLASS) {
                     owner_class = owner_type->cxx_template->templated_class;
                 }
@@ -58487,6 +58517,7 @@ static Type* parse_cxx_type_spec(void) {
         const char* member_name = NULL;
 
         if (!owner_class && owner_type && owner_type->cxx_template &&
+            !cxx_type_is_owner_dependent_instance(owner_type) &&
             owner_type->cxx_template->kind == TMPL_CLASS) {
             owner_class = owner_type->cxx_template->templated_class;
         }
