@@ -56778,6 +56778,15 @@ static Type* cxx_decltype_apply_expression_category(Expr* expression,
     return result;
 }
 
+/* A member-access chain (a.b.c or p->b) whose root is a plain identifier. */
+static bool cxx_decltype_member_chain_root_is_ident(const Expr* expression) {
+    while (expression && (expression->kind == EXPR_MEMBER ||
+                          expression->kind == EXPR_PTR_MEMBER)) {
+        expression = expression->member_base;
+    }
+    return expression && expression->kind == EXPR_IDENT;
+}
+
 static Type* cxx_decltype_parsed_expression_type(Expr* expression,
                                                  SourceLoc loc) {
     Type* object_type;
@@ -57031,14 +57040,15 @@ static Type* parse_cxx_decltype_type(SourceLoc loc) {
      * placeholder already names the declared type and substitutes directly;
      * re-evaluating the operand later would need v's local type, which is
      * not in scope then. */
+    /* The member type of an identifier whose declared type is known is fixed
+     * at parse time (its class template arguments may name this template's
+     * parameters), so it substitutes without re-evaluating the operand. */
     if (active_template && expression &&
         (expression->kind == EXPR_MEMBER ||
          expression->kind == EXPR_PTR_MEMBER) &&
-        !extra_parentheses && !result->is_reference &&
-        ((result->cxx_template_param_index >= 0 &&
-          result->cxx_template_param_context == active_template) ||
-         (result->cxx_dependent_member_name &&
-          result->cxx_dependent_class_template_owner))) {
+        cxx_decltype_member_chain_root_is_ident(expression) &&
+        (extra_parentheses ? result->is_reference : !result->is_reference) &&
+        (result->cxx_dependent || result->cxx_template_param_index >= 0)) {
         return result;
     }
     if (active_template &&

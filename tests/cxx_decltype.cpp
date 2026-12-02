@@ -7,7 +7,58 @@ extern "C" int decltype_factory(void) {
     return 42;
 }
 
+template <typename T> struct DependentBox { T item; T* ptr; };
+template <typename T> struct DependentHolder { DependentBox<T> box; };
+
+template <typename T> int dependent_member_item_size() {
+    DependentBox<T> b;
+    decltype(b.item) x = 1;
+    return (int)sizeof(x);
+}
+
+template <typename T> int dependent_member_pointer_size() {
+    DependentBox<T> b;
+    decltype(b.ptr) p = nullptr;
+    return (int)sizeof(p);
+}
+
+template <typename T> int dependent_member_through_pointer_size() {
+    DependentBox<T>* pb = nullptr;
+    using member_type = decltype(pb->item);
+    return (int)sizeof(member_type);
+}
+
+template <typename T> int dependent_member_chain_size() {
+    DependentHolder<T> h;
+    decltype(h.box.item) x = 1;
+    return (int)sizeof(x);
+}
+
+template <typename T> int dependent_member_class_size() {
+    DependentHolder<T> h;
+    using box_type = decltype(h.box);
+    return (int)sizeof(box_type);
+}
+
+template <typename T> int dependent_member_parenthesized_size() {
+    DependentBox<T> b;
+    decltype((b.item)) r = b.item;
+    return (int)sizeof(r);
+}
+
+static int dependent_member_decltype_probe(void) {
+    return dependent_member_item_size<short>() == (int)sizeof(short) &&
+           dependent_member_pointer_size<short>() == (int)sizeof(short*) &&
+           dependent_member_through_pointer_size<short>() == (int)sizeof(short) &&
+           dependent_member_chain_size<short>() == (int)sizeof(short) &&
+           dependent_member_class_size<short>() == (int)sizeof(DependentBox<short>) &&
+           dependent_member_parenthesized_size<short>() == (int)sizeof(short)
+               ? 0
+               : 1;
+}
+
 extern "C" int probe_decltype(void) {
+    if (dependent_member_decltype_probe() != 0) return 1;
     int value = 41;
     int* pointer = &value;
     DecltypePair pair = { 7, 9 };
