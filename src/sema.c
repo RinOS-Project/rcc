@@ -24180,6 +24180,7 @@ static Type* sema_cxx_type_trait_assignment_type(Type* owner_type,
     result = ast_arena_alloc(sizeof(*result));
     *result = *owner_type;
     result->methods = NULL;
+    result->cxx_assignment_lookup_copy = true;
     tail = &result->methods;
     for (TypeMethod* existing = owner_type->methods; existing;
          existing = existing->next) {
@@ -26879,6 +26880,11 @@ static bool sema_cxx_method_is_ignored_defaulted_deleted_move_assignment(
 static TypeMethod* sema_cxx_member_overload_list(Type* type) {
     Type* canonical_type = type && type->cxx_class
         ? type->cxx_class->type : NULL;
+    /* The assignment-trait view carries the operators it lowered, including a
+     * defaulted copy assignment the canonical class does not register. */
+    if (type && type->cxx_assignment_lookup_copy && type->methods) {
+        return type->methods;
+    }
     /* A non-template class has exactly one definition, so the canonical
      * class type's method list is authoritative.  Type objects created
      * while the class was still being defined (for example the type of a

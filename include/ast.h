@@ -314,6 +314,11 @@ struct Type {
     /* A dependent `T::template alias<...>` type-id retains its explicit
      * specialization arguments until T is known. */
     bool cxx_dependent_alias_template;
+    /* A copy of a class type whose method list is the assignment-trait
+     * view (defaulted and deleted assignment operators lowered for
+     * __is_assignable and friends).  Overload lookup through it must see
+     * that list rather than the canonical class's list. */
+    bool cxx_assignment_lookup_copy;
     /* A member type of a dependent template-id, such as the `::other` in
      * `T::template rebind<U>::other`: cxx_dependent_alias_owner holds the
      * dependent owner type-id and cxx_dependent_member_name the member
