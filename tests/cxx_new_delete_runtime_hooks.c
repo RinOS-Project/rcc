@@ -1,8 +1,7 @@
 /* Freestanding host hooks for the libc++ allocation runtime (new_runtime.c).
- * The test start files usually provide rin_malloc, rin_free and abort; they
- * are declared weak here so a start file's strong definition takes precedence
- * and a start file without them still links.  The remaining services are
- * required by the runtime. */
+ * Every service here is declared weak so a test that defines its own takes
+ * precedence and a link that lacks one still links.  The test start files
+ * usually provide rin_malloc, rin_free and abort. */
 #include <stddef.h>
 
 extern void abort(void) __attribute__((noreturn));
@@ -28,19 +27,19 @@ __attribute__((weak)) void rin_free(void* pointer)
     (void)pointer;
 }
 
-void* rin_aligned_alloc(size_t size, size_t alignment)
+__attribute__((weak)) void* rin_aligned_alloc(size_t size, size_t alignment)
 {
     (void)size;
     (void)alignment;
     return 0;
 }
 
-void rin_log(const char* message)
+__attribute__((weak)) void rin_log(const char* message)
 {
     (void)message;
 }
 
-__attribute__((noreturn)) void rin_exit(int status)
+__attribute__((weak, noreturn)) void rin_exit(int status)
 {
     (void)status;
     abort();
