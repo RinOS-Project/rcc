@@ -21641,8 +21641,8 @@ endif
 	$(call MKDIR_P,$(TEST_OUT)/cxx-class-allocation-diamond-lookup)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-parenthesized-new-type)
 	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-global-allocation-operators,cxx_global_allocation_resolution.cpp)
-	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-global-allocation-fallback,cxx_global_allocation_fallback.cpp,,tests/cxx_language_core_host_no_allocator.c ../../libs/libcxx/new_runtime.c)
-	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-class-specific-allocation,cxx_class_specific_allocation.cpp,,tests/cxx_language_core_host_no_allocator.c ../../libs/libcxx/new_runtime.c)
+	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-global-allocation-fallback,cxx_global_allocation_fallback.cpp,,tests/cxx_language_core_host_no_allocator.c)
+	$(call CXX_PORTABLE_EXCEPTION_ENTRY_TEST,cxx-class-specific-allocation,cxx_class_specific_allocation.cpp,,tests/cxx_language_core_host_no_allocator.c)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors \
 		-fsyntax-only tests/cxx_global_allocation_resolution.cpp
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors \
