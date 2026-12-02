@@ -21511,9 +21511,11 @@ test-cxx-class-typedef: $(RCXX_TARGET)
 test-cxx-libcxx-type-traits-direct: $(RCXX_TARGET)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-libcxx-type-traits-direct)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -ffreestanding -c \
+		-I$(RINOS_SDK_ROOT)/include \
 		-o $(TEST_OUT)/cxx-libcxx-type-traits-direct/x86.ro \
 		tests/cxx_libcxx_type_traits_direct.cpp
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -ffreestanding -c \
+		-I$(RINOS_SDK_ROOT)/include \
 		-o $(TEST_OUT)/cxx-libcxx-type-traits-direct/x64.ro \
 		tests/cxx_libcxx_type_traits_direct.cpp
 	$(CXX) -std=c++20 -ffreestanding -pedantic-errors -Wno-pedantic -fsyntax-only \
