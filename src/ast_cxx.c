@@ -10809,6 +10809,17 @@ static Type* template_enclosing_scope_type_argument(CxxTemplate* tmpl,
     return NULL;
 }
 
+/* Two class templates denote the same template: the same record, or the
+ * same primary template. */
+static bool template_substitute_same_class(CxxTemplate* left, CxxTemplate* right) {
+    if (!left || !right) return false;
+    if (left == right) return true;
+    if (left->primary_template && left->primary_template == right) return true;
+    if (right->primary_template && right->primary_template == left) return true;
+    return left->primary_template && right->primary_template &&
+           left->primary_template == right->primary_template;
+}
+
 static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
                                       Type** args, int arg_count,
                                       const int64_t* value_args,
@@ -10821,6 +10832,29 @@ static Type* template_substitute_type(CxxTemplate* tmpl, Type* type,
     int index;
 
     if (!type) return NULL;
+    /* A parameter of the enclosing class whose class instance is stale (an
+     * incomplete instance taken while the class was being defined) is the
+     * instance the call supplies. */
+    if (tmpl && tmpl->enclosing_instance && type->cxx_class &&
+        (type->cxx_class != tmpl->enclosing_instance->cxx_class ||
+         !type_is_complete(type)) &&
+        type->cxx_class->templ && tmpl->enclosing_arguments_scope &&
+        template_substitute_same_class(type->cxx_class->templ,
+                                       tmpl->enclosing_arguments_scope)) {
+        return tmpl->enclosing_instance;
+    }
+    /* A dependent parameter of the enclosing class resolves from the bound
+     * class arguments. */
+    if (tmpl && tmpl->enclosing_arguments && type->cxx_dependent &&
+        type->cxx_template_param_index >= 0 &&
+        type->cxx_template_param_index < tmpl->enclosing_argument_count &&
+        type->cxx_template_param_context &&
+        tmpl->enclosing_arguments_scope &&
+        (type->cxx_template_param_context == tmpl->enclosing_arguments_scope ||
+         template_substitute_same_class(type->cxx_template_param_context,
+                                        tmpl->enclosing_arguments_scope))) {
+        return tmpl->enclosing_arguments[type->cxx_template_param_index];
+    }
     if (type->cxx_dependent_decltype_expr) {
         replacement = rcc_parser_cxx_substitute_template_type(
             tmpl, type, args, arg_count, value_args, value_present);

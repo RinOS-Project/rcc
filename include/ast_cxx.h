@@ -398,6 +398,15 @@ struct CxxTemplate {
      * class-template parameters. Their own parameters occupy the leading
      * substitution slots while the class pattern is being parsed. */
     CxxTemplate* enclosing_template;
+    /* Arguments of the enclosing class template for the class instance this
+     * template is being instantiated for (a hidden friend or member template
+     * named through that instance).  Parameters of the enclosing template are
+     * resolved from these, not from the template's own argument list. */
+    Type** enclosing_arguments;
+    int enclosing_argument_count;
+    CxxTemplate* enclosing_arguments_scope;
+    /* The class instance those arguments belong to. */
+    Type* enclosing_instance;
     /* Lexical class owner, including when it is not itself a template. */
     CxxClass* enclosing_class;
 

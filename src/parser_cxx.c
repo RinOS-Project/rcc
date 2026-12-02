@@ -26115,6 +26115,89 @@ static bool cxx_grow_dependent_class_argument_state(
  * rebind again, or the substitution recurses forever. */
 static int decltype_rebind_depth;
 
+/* Enclosing class-template arguments for a hidden friend or member template
+ * named through one class instance: the instance's own template arguments
+ * when the call supplies that instance, otherwise none. */
+static CxxTemplate* cxx_class_template_of_type(const Type* type) {
+    if (!type) return NULL;
+    if (type->is_reference) type = type->base;
+    if (!type) return NULL;
+    if (type->cxx_class && type->cxx_class->templ &&
+        type->cxx_class->templ->kind == TMPL_CLASS) {
+        return type->cxx_class->templ;
+    }
+    if (type->cxx_template && type->cxx_template->kind == TMPL_CLASS) {
+        return type->cxx_template;
+    }
+    return NULL;
+}
+
+static bool cxx_same_class_template(CxxTemplate* left, CxxTemplate* right) {
+    if (!left || !right) return false;
+    if (left == right) return true;
+    if (left->primary_template && left->primary_template == right) return true;
+    if (right->primary_template && right->primary_template == left) return true;
+    return left->primary_template && right->primary_template &&
+           left->primary_template == right->primary_template;
+}
+
+/* Bind the enclosing class-template arguments for a hidden friend or member
+ * template named through a class instance among the call's arguments.  The
+ * class template is the one the candidate's own parameters name. */
+static void cxx_bind_enclosing_arguments(CxxTemplate* candidate,
+                                         ExprList* call_arguments) {
+    CxxTemplate* scope = NULL;
+    if (!candidate) return;
+    if (candidate->enclosing_template &&
+        candidate->enclosing_template->kind == TMPL_CLASS) {
+        scope = candidate->enclosing_template;
+    }
+    if (!scope && candidate->is_hidden_friend && candidate->func_def) {
+        for (DeclList* decl = candidate->func_def->func_params;
+             decl && !scope; decl = decl->next) {
+            if (decl->decl) scope = cxx_class_template_of_type(decl->decl->type);
+        }
+    }
+    if (!scope) return;
+    for (ExprList* argument = call_arguments; argument;
+         argument = argument->next) {
+        Type* argument_type = argument->expr
+            ? cxx_parser_expression_type(argument->expr) : NULL;
+        CxxTemplate* argument_scope;
+        if (!argument_type) continue;
+        if (argument_type->is_reference) argument_type = argument_type->base;
+        if (!argument_type) continue;
+        argument_scope = cxx_class_template_of_type(argument_type);
+        if (!cxx_same_class_template(argument_scope, scope)) continue;
+        if (argument_type->cxx_class &&
+            argument_type->cxx_class->template_arg_count > 0 &&
+            argument_type->cxx_class->template_args) {
+            candidate->enclosing_arguments =
+                argument_type->cxx_class->template_args;
+            candidate->enclosing_argument_count =
+                argument_type->cxx_class->template_arg_count;
+        } else if (argument_type->cxx_template_arg_count > 0 &&
+                   argument_type->cxx_template_args) {
+            candidate->enclosing_arguments = argument_type->cxx_template_args;
+            candidate->enclosing_argument_count =
+                argument_type->cxx_template_arg_count;
+        } else {
+            continue;
+        }
+        candidate->enclosing_arguments_scope = scope;
+        candidate->enclosing_instance = argument_type;
+        return;
+    }
+}
+
+static void cxx_clear_enclosing_arguments(CxxTemplate* candidate) {
+    if (!candidate) return;
+    candidate->enclosing_arguments = NULL;
+    candidate->enclosing_argument_count = 0;
+    candidate->enclosing_arguments_scope = NULL;
+    candidate->enclosing_instance = NULL;
+}
+
 static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                                       Type** arguments, int argument_count,
                                       const int64_t* value_args,
@@ -26125,6 +26208,27 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
     Expr* array_bound;
     int parameter_index;
     if (!type) return NULL;
+    /* A parameter of the enclosing class whose class instance is stale (an
+     * incomplete instance taken while the class was being defined) is the
+     * instance the call supplies. */
+    if (tmpl && tmpl->enclosing_instance && type->cxx_class &&
+        type->cxx_class != tmpl->enclosing_instance->cxx_class &&
+        type->cxx_class->templ && tmpl->enclosing_arguments_scope &&
+        cxx_same_class_template(type->cxx_class->templ,
+                                tmpl->enclosing_arguments_scope)) {
+        return tmpl->enclosing_instance;
+    }
+    if (tmpl && tmpl->enclosing_arguments && type->cxx_dependent &&
+        type->cxx_template_param_index >= 0 &&
+        type->cxx_template_param_index < tmpl->enclosing_argument_count &&
+        type->cxx_template_param_context &&
+        tmpl->enclosing_arguments_scope &&
+        (type->cxx_template_param_context ==
+             tmpl->enclosing_arguments_scope ||
+         type->cxx_template_param_context->primary_template ==
+             tmpl->enclosing_arguments_scope)) {
+        return tmpl->enclosing_arguments[type->cxx_template_param_index];
+    }
     /* A dependent cv-qualified placeholder may become a function type only
      * after substitution. Function types are never cv-qualified, so discard
      * qualifiers that were recorded while the placeholder was still
@@ -56074,6 +56178,8 @@ Expr* rcc_parse_cxx_template_call(void) {
                     candidate_templates[index])) {
                 continue;
             }
+            cxx_bind_enclosing_arguments(candidate_templates[index],
+                                         call_arguments);
             if (prepare_cxx_function_template_match(
                     candidate_templates[index], call_arguments,
                     explicit_template_arguments
@@ -56090,6 +56196,7 @@ Expr* rcc_parse_cxx_template_call(void) {
                 substitution_failure_template =
                     candidate_templates[index];
             }
+            cxx_clear_enclosing_arguments(candidate_templates[index]);
         }
         cxx_function_template_value_selection = saved_value_selection;
         if (constraint_unsupported) {
@@ -58729,9 +58836,51 @@ static Type* parse_cxx_type_spec(void) {
              * class, where the active template is the member template and
              * the class template is found on its enclosing chain. */
             CxxTemplate* class_template = cxx_active_class_template_for(tmpl);
+            bool own_type_parameters_only = class_template &&
+                class_template->kind == TMPL_CLASS &&
+                class_template->param_count > 0 &&
+                class_template->templated_class &&
+                class_template->templated_class->type;
+            if (own_type_parameters_only) {
+                for (int index = 0; index < class_template->param_count;
+                     ++index) {
+                    if (class_template->params[index].kind != TPARAM_TYPE ||
+                        class_template->params[index].is_pack) {
+                        own_type_parameters_only = false;
+                        break;
+                    }
+                }
+            }
             if (class_template && class_template->param_count == 0 &&
                 class_template->primary_template) {
                 t = active_class->type;
+            } else if (own_type_parameters_only) {
+                /* The injected class name inside a class template is the
+                 * specialization whose arguments are the template's own
+                 * parameters, exactly as the spelled `name<P...>` is.  The
+                 * bare carrier lost that binding, so a friend or member
+                 * parameter of this type could not be instantiated with the
+                 * class's arguments. */
+                int count = class_template->param_count;
+                Type** own_arguments = ast_arena_alloc(
+                    sizeof(*own_arguments) * (size_t)count);
+                for (int index = 0; index < count; ++index) {
+                    Type* argument = type_struct(
+                        class_template->params[index].name);
+                    argument->cxx_dependent = true;
+                    argument->cxx_template_param_index = index;
+                    argument->cxx_template_param_context = class_template;
+                    own_arguments[index] = argument;
+                }
+                t = ast_arena_alloc(sizeof(*t));
+                *t = *class_template->templated_class->type;
+                t->cxx_class = NULL;
+                t->cxx_template = class_template;
+                t->cxx_dependent = true;
+                t->cxx_template_param_index = -1;
+                t->cxx_template_args = own_arguments;
+                t->cxx_template_arg_count = count;
+                t->cxx_template_param_context = active_template;
             } else {
                 t = type_struct(name);
                 t->cxx_dependent = true;
