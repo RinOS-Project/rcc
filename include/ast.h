@@ -1795,6 +1795,9 @@ struct Decl {
             bool var_is_being_constant_evaluated;
             bool var_is_constinit;  /* C++20 constant-initialized variable. */
             bool var_is_inline;     /* C++17 inline variable definition. */
+            /* Named catch parameter: its object is the thrown object, so it
+             * is never default-initialized. */
+            bool var_is_cxx_catch_parameter;
             bool var_is_cxx_static_member_declaration;
                                       /* Class declaration is not a definition. */
             /* Owning class for a published static data member.  Sema

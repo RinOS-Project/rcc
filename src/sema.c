@@ -18968,6 +18968,10 @@ static bool sema_cxx_default_initialization_needs_lowering(
          parameter = parameter->next) {
         TypeField* field = NULL;
         if (parameter->is_static) continue;
+        /* An unnamed bit-field (`unsigned : 3;`) has no storage to
+         * initialize and no member name to match, so it never needs
+         * lowering on its own. */
+        if (!parameter->name) continue;
         for (TypeField* candidate = object_type->fields;
              candidate; candidate = candidate->next) {
             if (candidate->name && parameter->name &&
@@ -41933,6 +41937,8 @@ static Expr* sema_cxx_default_initialization_expression(
             bool member_needs_initialization = false;
             bool member_supported = true;
             if (member->is_static) continue;
+            /* An unnamed bit-field has no storage to initialize. */
+            if (!member->name) continue;
             for (TypeField* candidate = type->fields; candidate;
                  candidate = candidate->next) {
                 if (candidate->name && member->name &&
@@ -42000,7 +42006,8 @@ static void sema_cxx_synthesize_default_constructor_initializer(
     bool supported = true;
     int array_element_budget = 65536;
     if (!declaration || !type || declaration->var_init ||
-        declaration->storage == STORAGE_EXTERN) {
+        declaration->storage == STORAGE_EXTERN ||
+        declaration->var_is_cxx_catch_parameter) {
         return;
     }
     if (cls && cls->has_user_constructor) {

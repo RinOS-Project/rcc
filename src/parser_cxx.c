@@ -61859,6 +61859,7 @@ static Stmt* parse_cxx_statement(void) {
             if (handler_name && handler_type) {
                 handler->parameter = decl_var(handler_name, handler_type,
                                                NULL, handler_loc);
+                handler->parameter->var_is_cxx_catch_parameter = true;
                 {
                     StmtList* parameter = ast_arena_alloc(sizeof(*parameter));
                     parameter->stmt = stmt_decl(handler->parameter,
