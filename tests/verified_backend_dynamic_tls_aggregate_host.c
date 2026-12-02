@@ -28,6 +28,10 @@ typedef struct WorkerContext {
     SharedState* shared;
 } WorkerContext;
 
+/* Provided by the RinOS test runtime. Native hosted builds run thread-exit
+ * destructors themselves, so the symbol is weak and optional there. */
+extern void cxx_static_reference_thread_finalize_current(void) __attribute__((weak));
+
 static void* run_dynamic_tls_aggregate(void* argument) {
     WorkerContext* context = (WorkerContext*)argument;
     SharedState* shared = context->shared;
@@ -85,8 +89,15 @@ static void* run_dynamic_tls_aggregate(void* argument) {
         result == 0) {
         result = 5;
     }
+    /* Thread exit runs this thread's TLS destructors. The test runtime does
+     * not do that by itself, so the worker finalizes its own entries here,
+     * before its thread-local counters are gone. */
+    if (cxx_static_reference_thread_finalize_current) {
+        cxx_static_reference_thread_finalize_current();
+    }
     return (void*)(intptr_t)result;
 }
+
 
 int main(void) {
     SharedState shared = {PTHREAD_MUTEX_INITIALIZER,

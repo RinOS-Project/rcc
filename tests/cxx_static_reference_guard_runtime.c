@@ -24,8 +24,25 @@ typedef struct CxxStaticReferenceExitEntry {
     CxxStaticReferenceExitCallback callback;
     void* argument;
     void* dso;
+    const void* owner;
     int active;
 } CxxStaticReferenceExitEntry;
+
+/* Per-thread token: its address identifies the registering thread. */
+static __thread int cxx_static_reference_thread_owner_token;
+/* Guards the shared thread-exit table; workers register and finish concurrently. */
+static volatile int cxx_static_reference_thread_lock;
+
+static void cxx_static_reference_thread_lock_acquire(void)
+{
+    while (__sync_lock_test_and_set(&cxx_static_reference_thread_lock, 1)) {
+    }
+}
+
+static void cxx_static_reference_thread_lock_release(void)
+{
+    __sync_lock_release(&cxx_static_reference_thread_lock);
+}
 
 static CxxStaticReferenceExitEntry cxx_static_reference_exit_entries[16];
 static size_t cxx_static_reference_exit_count;
@@ -74,20 +91,42 @@ int RIN_SYSV __cxa_thread_atexit(CxxStaticReferenceExitCallback callback,
                                 void* argument, void* dso)
 {
     CxxStaticReferenceExitEntry* entry;
-    if (!callback || !argument ||
-        cxx_static_reference_thread_exit_count >=
-            sizeof(cxx_static_reference_thread_exit_entries) /
-                sizeof(cxx_static_reference_thread_exit_entries[0])) {
-        return -1;
+    int status = -1;
+    if (!callback || !argument) return -1;
+    cxx_static_reference_thread_lock_acquire();
+    if (cxx_static_reference_thread_exit_count <
+        sizeof(cxx_static_reference_thread_exit_entries) /
+            sizeof(cxx_static_reference_thread_exit_entries[0])) {
+        entry = &cxx_static_reference_thread_exit_entries[
+            cxx_static_reference_thread_exit_count++];
+        entry->callback = callback;
+        entry->argument = argument;
+        entry->dso = dso;
+        entry->owner = &cxx_static_reference_thread_owner_token;
+        entry->active = 1;
+        ++cxx_static_reference_thread_atexit_registrations;
+        status = 0;
     }
-    entry = &cxx_static_reference_thread_exit_entries[
-        cxx_static_reference_thread_exit_count++];
-    entry->callback = callback;
-    entry->argument = argument;
-    entry->dso = dso;
-    entry->active = 1;
-    ++cxx_static_reference_thread_atexit_registrations;
-    return 0;
+    cxx_static_reference_thread_lock_release();
+    return status;
+}
+
+/* Runs the calling thread's own pending exit callbacks, newest first. */
+void cxx_static_reference_thread_finalize_current(void)
+{
+    const void* owner = &cxx_static_reference_thread_owner_token;
+    size_t index;
+    cxx_static_reference_thread_lock_acquire();
+    index = cxx_static_reference_thread_exit_count;
+    while (index > 0u) {
+        CxxStaticReferenceExitEntry* entry =
+            &cxx_static_reference_thread_exit_entries[--index];
+        if (!entry->active || entry->owner != owner) continue;
+        entry->active = 0;
+        entry->callback(entry->argument);
+        ++cxx_static_reference_thread_atexit_finalizations;
+    }
+    cxx_static_reference_thread_lock_release();
 }
 
 void cxx_static_reference_thread_finalize(void)
