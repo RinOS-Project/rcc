@@ -19921,14 +19921,12 @@ test-cxx-constructor-body: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES
 	$(CC) -m32 -o $(TEST_OUT)/cxx-constructor-body/run-x86 \
 		tests/cxx_constructor_body_run_test.c \
 		$(TEST_OUT)/cxx-constructor-body/x86.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) \
-		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
+		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constructor-body/run-x86
 	$(CC) -o $(TEST_OUT)/cxx-constructor-body/run-x64 \
 		tests/cxx_constructor_body_run_test.c \
 		$(TEST_OUT)/cxx-constructor-body/x64.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
-		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constructor-body/run-x64
 	@echo "Dual-architecture C++ constructor-body lowering tests completed"
 endif
