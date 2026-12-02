@@ -46,13 +46,33 @@ template <typename T> int dependent_member_parenthesized_size() {
     return (int)sizeof(r);
 }
 
+template <typename T> struct DependentGetter {
+    T value;
+    T get() const { return value; }
+    T* pointer() const { return const_cast<T*>(&value); }
+};
+
+template <typename T> int dependent_member_call_size() {
+    DependentGetter<T> g{};
+    decltype(g.get()) x = 1;
+    return (int)sizeof(x);
+}
+
+template <typename T> int dependent_member_call_pointer_size() {
+    DependentGetter<T> g{};
+    decltype(g.pointer()) p = nullptr;
+    return (int)sizeof(p);
+}
+
 static int dependent_member_decltype_probe(void) {
     return dependent_member_item_size<short>() == (int)sizeof(short) &&
            dependent_member_pointer_size<short>() == (int)sizeof(short*) &&
            dependent_member_through_pointer_size<short>() == (int)sizeof(short) &&
            dependent_member_chain_size<short>() == (int)sizeof(short) &&
            dependent_member_class_size<short>() == (int)sizeof(DependentBox<short>) &&
-           dependent_member_parenthesized_size<short>() == (int)sizeof(short)
+           dependent_member_parenthesized_size<short>() == (int)sizeof(short) &&
+           dependent_member_call_size<short>() == (int)sizeof(short) &&
+           dependent_member_call_pointer_size<short>() == (int)sizeof(short*)
                ? 0
                : 1;
 }

@@ -57051,6 +57051,17 @@ static Type* parse_cxx_decltype_type(SourceLoc loc) {
         (result->cxx_dependent || result->cxx_template_param_index >= 0)) {
         return result;
     }
+    /* A member function call on such an object returns its declared return
+     * type, substituted with the object's arguments; a prvalue result. */
+    if (active_template && expression && expression->kind == EXPR_CALL &&
+        expression->call_func &&
+        (expression->call_func->kind == EXPR_MEMBER ||
+         expression->call_func->kind == EXPR_PTR_MEMBER) &&
+        cxx_decltype_member_chain_root_is_ident(expression->call_func) &&
+        !result->is_reference &&
+        (result->cxx_dependent || result->cxx_template_param_index >= 0)) {
+        return result;
+    }
     if (active_template &&
         (cxx_expression_is_dependent(expression, active_template) ||
          cxx_decltype_operand_has_dependent_type(expression))) {
