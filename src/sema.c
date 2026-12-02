@@ -42270,7 +42270,23 @@ static bool sema_resolve_function_noexcept(Decl* declaration) {
 }
 
 bool rcc_sema_resolve_function_noexcept(Decl* declaration) {
-    return sema_resolve_function_noexcept(declaration);
+    /* A type trait can request a noexcept specification while parsing, before
+     * any symbol table exists.  Resolution opens its own function scope, so
+     * give it a temporary table, as the assignability traits do. */
+    SymTab* prior_symtab = g_symtab;
+    bool owns_symtab = false;
+    bool resolved;
+    if (!g_symtab) {
+        g_symtab = symtab_new();
+        if (!g_symtab) return false;
+        owns_symtab = true;
+    }
+    resolved = sema_resolve_function_noexcept(declaration);
+    if (owns_symtab) {
+        symtab_free(g_symtab);
+        g_symtab = prior_symtab;
+    }
+    return resolved;
 }
 
 /* A generic lambda has no single function-pointer type until its call
