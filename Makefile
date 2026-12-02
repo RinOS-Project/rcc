@@ -160,7 +160,7 @@ endef
 VERIFIED_BACKEND_X86_HOST_CFLAGS = $(CFLAGS)
 HOST_LINK_NO_PIE =
 VERIFIED_BACKEND_X86_RUNTIME_DEPS = \
-	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 VERIFIED_BACKEND_X86_HOST_LINK_FLAGS =
 COMPARE_FILES = $(POWERSHELL) -NoProfile -File "$(CURDIR)/scripts/rcc_compare_files.ps1" "$(1)" "$(2)"
 CHECK_COUNT = $(POWERSHELL) -NoProfile -File "$(CURDIR)/scripts/rcc_expect_count.ps1" "$(3)" "$(1)" "$(2)"
@@ -172,7 +172,7 @@ CHECK_FILE_SIZE_LE = test "$$(wc -c < '$(1)')" -le $(2)
 VERIFIED_BACKEND_X86_HOST_CFLAGS = -m32 $(CFLAGS)
 HOST_LINK_NO_PIE = -no-pie
 VERIFIED_BACKEND_X86_RUNTIME_DEPS = \
-	$(CXX_HOST_EXCEPTION_RUNTIME_I686) \
+	$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) \
 	$(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
 VERIFIED_BACKEND_X86_HOST_LINK_FLAGS = -no-pie
 COMPARE_FILES = cmp "$(1)" "$(2)"
@@ -350,7 +350,7 @@ ifeq ($(OS),Windows_NT)
 CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES = $(CXX_HOST_EXCEPTION_RUNTIME)
 else
 CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES = \
-	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686)
 endif
 
 $(CXX_HOST_EXCEPTION_RUNTIME): tests/cxx_exceptions_x64_start.s $(CXX_NEW_RUNTIME_FREESTANDING_X64)
@@ -541,7 +541,7 @@ $(CC) -m32 -c -o $(TEST_OUT)/$(1)/x86.o $(TEST_OUT)/$(1)/x86.s
 $(OBJCOPY) --redefine-sym main=rcc_generated_main $(TEST_OUT)/$(1)/x86.o
 $(CC) -m32 -no-pie $(CFLAGS) -o $(TEST_OUT)/$(1)/x86-host \
 	$(if $(4),$(4),tests/cxx_language_core_host.c) $(TEST_OUT)/$(1)/x86.o \
-	$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
+	$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
 $(TEST_OUT)/$(1)/x86-host
 $(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 $(3) -S \
 	-o $(TEST_OUT)/$(1)/x64.s tests/$(2)
@@ -549,7 +549,7 @@ $(CC) -c -o $(TEST_OUT)/$(1)/x64.o $(TEST_OUT)/$(1)/x64.s
 $(OBJCOPY) --redefine-sym main=rcc_generated_main $(TEST_OUT)/$(1)/x64.o
 $(CC) -no-pie $(CFLAGS) -o $(TEST_OUT)/$(1)/x64-host \
 	$(if $(4),$(4),tests/cxx_language_core_host.c) $(TEST_OUT)/$(1)/x64.o \
-	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 $(TEST_OUT)/$(1)/x64-host
 endef
 
@@ -5840,7 +5840,7 @@ ifeq ($(OS),Windows_NT)
 	$(TEST_OUT)/cxx-language-core/inheritance-x64-host
 else
 	bash tests/run_cxx_language_core.sh $(TEST_OUT)/cxx-language-core \
-		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 endif
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -c \
 		-o $(TEST_OUT)/cxx-language-core/template-call-x86.ro \
@@ -6345,7 +6345,7 @@ endif
 	@echo "C++ shared virtual-base member dispatch test completed"
 
 test-cxx-destructor-body: $(RCXX_TARGET) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-destructor-body)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-destructor-body,test,cxx_destructor_body.cpp)
@@ -6415,7 +6415,7 @@ endif
 	@echo "C++ default-constructor destructor lifetime tests completed"
 
 test-cxx-member-lifetime: $(RCXX_TARGET) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-member-lifetime)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-member-lifetime,test,cxx_member_lifetime.cpp)
@@ -8088,7 +8088,7 @@ test-cxx-static-reference-temporaries-posix: $(RCXX_TARGET) \
 		tests/cxx_static_reference_host.c \
 		../../../libs/rinruntime/rin_exit_lifecycle.c \
 		$(TEST_OUT)/cxx-static-reference-temporaries/x64.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) -lstdc++
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) -lstdc++
 	$(TEST_OUT)/cxx-static-reference-temporaries/x64-host
 
 test-cxx-static-reference-retry-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
@@ -12634,7 +12634,7 @@ endif
 	@echo "RCC++ dependent template-template value diagnostics completed"
 
 test-cxx-conversion-operator-posix: $(RCXX_TARGET) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	test-cxx-conversion-reference-ranking-ambiguous \
 	test-cxx-conversion-distinct-user-sequences
 	$(call MKDIR_P,$(TEST_OUT)/cxx-conversion-operator)
@@ -16240,7 +16240,7 @@ test-cxx-selection-init-posix: $(RCXX_TARGET) $(CXX_NEW_RUNTIME_FREESTANDING_I68
 	@echo "C++ selection-statement initializer tests completed"
 
 test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(CXX_STATIC_REFERENCE_GUARD_RUNTIME) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-aggregate-paren-init)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -o \
@@ -16265,7 +16265,7 @@ test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
 		$(TEST_OUT)/cxx-aggregate-paren-init/ref-lifetime-x64-host \
 		tests/cxx_language_core_host.c \
 		$(TEST_OUT)/cxx-aggregate-paren-init/ref-lifetime-x64.o \
-		$(if $(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_HOST_EXCEPTION_RUNTIME)) \
+		$(if $(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64)) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/cxx-aggregate-paren-init/ref-lifetime-x64-host
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -O2 -S \
@@ -16286,7 +16286,7 @@ test-cxx-aggregate-paren-init-posix: $(RCXX_TARGET) \
 		$(TEST_OUT)/cxx-aggregate-paren-init/ref-lifetime-x64-o2-host \
 		tests/cxx_language_core_host.c \
 		$(TEST_OUT)/cxx-aggregate-paren-init/ref-lifetime-x64-o2.o \
-		$(if $(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_HOST_EXCEPTION_RUNTIME)) \
+		$(if $(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64)) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/cxx-aggregate-paren-init/ref-lifetime-x64-o2-host
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -o \
@@ -19910,7 +19910,7 @@ test-cxx-constructor-body: $(RCXX_TARGET)
 	$(call CXX_WINDOWS_CONSTRUCTOR_TEST,cxx-constructor-body,cxx_constructor_body.cpp,cxx_constructor_body_run_test.c)
 else
 test-cxx-constructor-body: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-constructor-body)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-constructor-body/x86.s \
@@ -19921,13 +19921,13 @@ test-cxx-constructor-body: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EXCEPTION_RUNTIMES
 	$(CC) -m32 -o $(TEST_OUT)/cxx-constructor-body/run-x86 \
 		tests/cxx_constructor_body_run_test.c \
 		$(TEST_OUT)/cxx-constructor-body/x86.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME_I686) \
+		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) \
 		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-constructor-body/run-x86
 	$(CC) -o $(TEST_OUT)/cxx-constructor-body/run-x64 \
 		tests/cxx_constructor_body_run_test.c \
 		$(TEST_OUT)/cxx-constructor-body/x64.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-constructor-body/run-x64
 	@echo "Dual-architecture C++ constructor-body lowering tests completed"
@@ -19988,7 +19988,7 @@ test-cxx-default-member-initializer-posix: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EX
 		-o $(TEST_OUT)/cxx-default-member-initializer/x86 \
 		tests/cxx_default_member_initializer_run_test.c \
 		$(TEST_OUT)/cxx-default-member-initializer/x86.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME_I686) \
+		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
 	$(TEST_OUT)/cxx-default-member-initializer/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
@@ -19998,7 +19998,7 @@ test-cxx-default-member-initializer-posix: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EX
 		-o $(TEST_OUT)/cxx-default-member-initializer/x64 \
 		tests/cxx_default_member_initializer_run_test.c \
 		$(TEST_OUT)/cxx-default-member-initializer/x64.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/cxx-default-member-initializer/x64
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
@@ -20008,7 +20008,7 @@ test-cxx-default-member-initializer-posix: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EX
 		-o $(TEST_OUT)/cxx-default-member-initializer/tls-x86 \
 		tests/cxx_default_member_initializer_tls_run_test.c \
 		$(TEST_OUT)/cxx-default-member-initializer/tls-x86.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME_I686) \
+		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
 	$(TEST_OUT)/cxx-default-member-initializer/tls-x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
@@ -20018,7 +20018,7 @@ test-cxx-default-member-initializer-posix: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EX
 		-o $(TEST_OUT)/cxx-default-member-initializer/tls-x64 \
 		tests/cxx_default_member_initializer_tls_run_test.c \
 		$(TEST_OUT)/cxx-default-member-initializer/tls-x64.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/cxx-default-member-initializer/tls-x64
 	$(call EXPECT_FAILURE,$(CXX) -std=c++20 -pedantic-errors -c -o $(TEST_OUT)/cxx-default-member-initializer/deleted-gcc.o tests/cxx_default_member_initializer_deleted_ctor_invalid.cpp,$(TEST_OUT)/cxx-default-member-initializer/deleted-gcc.log)
@@ -20065,7 +20065,7 @@ test-cxx-delegating-constructor-posix: $(RCXX_TARGET) $(CXX_LANGUAGE_CORE_EXCEPT
 	@echo "C++ delegating constructor tests completed"
 
 test-cxx-converting-constructor-posix: $(RCXX_TARGET) \
-		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+		$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-converting-constructor)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-converting-constructor/x86.s \
@@ -20098,8 +20098,8 @@ test-cxx-converting-constructor-posix: $(RCXX_TARGET) \
 	@echo "C++ converting constructor tests completed"
 
 test-cxx-inherited-constructor-posix: $(RCXX_TARGET) \
-	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
-	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686)
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-inherited-constructor)
 	$(RCXX_TARGET) --target i686-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-inherited-constructor/x86.s \
@@ -21628,10 +21628,10 @@ test-cxx-is-function-builtin: $(RCXX_TARGET)
 	@echo "C++ __is_function builtin tests completed"
 
 test-cxx-global-allocation-operators: $(RCXX_TARGET) \
-	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 ifneq ($(OS),Windows_NT)
 test-cxx-global-allocation-operators: \
-	$(CXX_HOST_EXCEPTION_RUNTIME_I686) \
+	$(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) \
 	$(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
 endif
 	$(call MKDIR_P,$(TEST_OUT)/cxx-global-allocation-operators)
@@ -21690,7 +21690,7 @@ endif
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/cxx-global-allocation-operators/verified-run \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/cxx-global-allocation-operators/verified-run \
 		--cxx-global-array-placement-object \
@@ -21706,7 +21706,7 @@ ifneq ($(OS),Windows_NT)
 		$(VERIFIED_BACKEND_X86_HOST_LINK_FLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/cxx-global-allocation-operators/verified-run-x86 \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME_I686) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME_I686) $(CXX_NEW_RUNTIME_FREESTANDING_I686) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME_I686)
 	$(TEST_OUT)/cxx-global-allocation-operators/verified-run-x86 \
 		--cxx-global-array-placement-object \
@@ -27135,7 +27135,7 @@ test-verified-backend: test-verified-cxx-atomic-floating \
 	test-verified-cxx-throwing-temporary
 
 test-verified-cxx-atomic-floating: $(RCXX_TARGET) \
-	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME) \
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME) \
 	$(RINOS_ROOT)/public-base/libs/libc/atomic_runtime_fallback.c
 	$(call MKDIR_P,$(TEST_OUT)/verified-backend)
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 \
@@ -27176,7 +27176,7 @@ test-verified-cxx-atomic-floating: $(RCXX_TARGET) \
 		-DRCC_TEST_CXX_ATOMIC_FLOATING -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/cxx-atomic-floating-run$(EXE_SUFFIX) \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME) \
 		$(RINOS_ROOT)/public-base/libs/libc/atomic_runtime_fallback.c
 	$(TEST_OUT)/verified-backend/cxx-atomic-floating-run$(EXE_SUFFIX) \
@@ -27805,7 +27805,7 @@ test-cxx-conditional-static-xvalue: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUNTIME)
 		tests/cxx_reference_conditional_static.cpp
 	$(CC) $(CFLAGS) $(HOST_LINK_NO_PIE) -o $(TEST_OUT)/cxx-conditional-static-xvalue/x64-host \
 		$(TEST_OUT)/cxx-conditional-static-xvalue/x64.s \
-		$(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/cxx-conditional-static-xvalue/x64-host
 
@@ -27846,7 +27846,7 @@ test-verified-cxx-reference-local: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUNTIME) 
 	$(CC) $(CFLAGS) -Wl,--allow-multiple-definition -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/cxx-reference-local-run \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/cxx-reference-local-run \
 		--cxx-reference-object-base-constructor \
@@ -27884,7 +27884,7 @@ test-verified-cxx-destructor: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/cxx-destructor-run \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/cxx-destructor-run \
 		--cxx-destructor-object $(TEST_OUT)/verified-backend/cxx-destructor-x86.ro x86
@@ -27910,7 +27910,7 @@ test-verified-cxx-delete: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STA
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/cxx-delete-run \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/cxx-delete-run \
 		--cxx-delete-object $(TEST_OUT)/verified-backend/cxx-delete-x86.ro x86
@@ -27934,7 +27934,7 @@ test-verified-cxx-partial-array-init: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUNTIM
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/cxx-partial-array-run \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/cxx-partial-array-run \
 		--cxx-partial-array-object \
@@ -27980,7 +27980,7 @@ test-verified-cxx-explicit-throwing-destructor: $(RCXX_TARGET) $(CXX_HOST_EXCEPT
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/cxx-explicit-callee-run \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/cxx-explicit-callee-run \
 		--cxx-explicit-callee-object \
@@ -28104,7 +28104,7 @@ test-verified-cxx-conditional-aggregate: $(RCXX_TARGET) test-verified-cxx-refere
 		--cxx-reference-object \
 		$(TEST_OUT)/verified-backend/cxx-conditional-aggregate-x64.ro x64
 test-verified-cxx-conditional-copy-constructor: $(RCXX_TARGET) \
-	$(CXX_HOST_EXCEPTION_RUNTIME) test-verified-cxx-reference-local
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) test-verified-cxx-reference-local
 	$(call MKDIR_P,$(TEST_OUT)/verified-backend)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-conditional-copy-constructor)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors -O2 \
@@ -28171,7 +28171,7 @@ test-verified-cxx-conditional-copy-constructor: $(RCXX_TARGET) \
 	$(TEST_OUT)/cxx-conditional-copy-constructor/x64-host
 
 test-verified-cxx-conditional-move-constructor: $(RCXX_TARGET) \
-	$(CXX_HOST_EXCEPTION_RUNTIME) test-verified-cxx-reference-local
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) test-verified-cxx-reference-local
 	$(call MKDIR_P,$(TEST_OUT)/verified-backend)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-conditional-move-constructor)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors -O2 \
@@ -28238,7 +28238,7 @@ test-verified-cxx-conditional-move-constructor: $(RCXX_TARGET) \
 	$(TEST_OUT)/cxx-conditional-move-constructor/x64-host
 
 test-verified-cxx-conditional-throwing-copy-move: $(RCXX_TARGET) \
-	$(CXX_HOST_EXCEPTION_RUNTIME) test-verified-cxx-reference-local
+	$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) test-verified-cxx-reference-local
 	$(call MKDIR_P,$(TEST_OUT)/verified-backend)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-conditional-throwing-copy-move)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -pedantic-errors -O2 \
@@ -28638,7 +28638,7 @@ test-verified-i686-floating-arithmetic: $(RCC_TARGET) $(RCXX_TARGET) $(CXX_HOST_
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -O2 -fverified-backend -v -c -o $(TEST_OUT)/verified-backend/float-i686-cxx-x86-o2.ro tests/verified_backend_float_i686_arithmetic.c >$(TEST_OUT)/verified-backend/float-i686-cxx-x86-o2.log
 	$(GREP) -F -q 'Verified backend: 13 function(s) emitted' $(TEST_OUT)/verified-backend/float-i686-cxx-x86-o2.log
 	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/verified-backend/float-i686-cxx-x86-o2.log,0)
-	$(CC) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/verified-backend/verify-float-i686-x87 tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+	$(CC) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/verified-backend/verify-float-i686-x87 tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/verify-float-i686-x87 --i686-float-arithmetic-object $(TEST_OUT)/verified-backend/float-i686-x86.ro
 	$(TEST_OUT)/verified-backend/verify-float-i686-x87 --i686-float-arithmetic-object $(TEST_OUT)/verified-backend/float-i686-x86-o2.ro
 	$(TEST_OUT)/verified-backend/verify-float-i686-x87 --i686-float-arithmetic-object $(TEST_OUT)/verified-backend/float-i686-cxx-x86.ro
@@ -28669,7 +28669,7 @@ test-verified-i686-floating-comparisons: $(RCC_TARGET) $(RCXX_TARGET) $(CXX_HOST
 	$(RCXX_SHELL_TARGET) --target i686-unknown-rinos -std=c++20 -O2 -fverified-backend -v -c -o $(TEST_OUT)/verified-backend/float-compare-i686-cxx-x86-o2.ro tests/verified_backend_i686_float_compare.c >$(TEST_OUT)/verified-backend/float-compare-i686-cxx-x86-o2.log
 	$(GREP) -F -q 'Verified backend: 4 function(s) emitted' $(TEST_OUT)/verified-backend/float-compare-i686-cxx-x86-o2.log
 	$(call CHECK_COUNT,Verified backend fallback:,$(TEST_OUT)/verified-backend/float-compare-i686-cxx-x86-o2.log,0)
-	$(CC) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/verified-backend/verify-float-i686-compare tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+	$(CC) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/verified-backend/verify-float-i686-compare tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/verify-float-i686-compare --i686-float-comparison-object $(TEST_OUT)/verified-backend/float-compare-i686-x86.ro
 	$(TEST_OUT)/verified-backend/verify-float-i686-compare --i686-float-comparison-object $(TEST_OUT)/verified-backend/float-compare-i686-x86-o2.ro
 	$(TEST_OUT)/verified-backend/verify-float-i686-compare --i686-float-comparison-object $(TEST_OUT)/verified-backend/float-compare-i686-cxx-x86.ro
@@ -28721,7 +28721,7 @@ test-verified-i686-floating-operations: $(RCC_TARGET) $(RCXX_TARGET) $(CXX_HOST_
 	$(TEST_OUT)/verified-backend/verified-i686-float-operations-asm $(TEST_OUT)/verified-backend/float-convert-i686-x86-o2.ro $(TEST_OUT)/verified-backend/float-convert-i686-x86-o2.s
 	$(TEST_OUT)/verified-backend/verified-i686-float-operations-asm $(TEST_OUT)/verified-backend/float-convert-i686-cxx-x86.ro $(TEST_OUT)/verified-backend/float-convert-i686-cxx-x86.s
 	$(TEST_OUT)/verified-backend/verified-i686-float-operations-asm $(TEST_OUT)/verified-backend/float-convert-i686-cxx-x86-o2.ro $(TEST_OUT)/verified-backend/float-convert-i686-cxx-x86-o2.s
-	$(CC) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/verified-backend/verify-float-i686-ops tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+	$(CC) $(CFLAGS) -I$(INCDIR) -o $(TEST_OUT)/verified-backend/verify-float-i686-ops tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/verify-float-i686-ops --i686-float-operations-object $(TEST_OUT)/verified-backend/float-ops-i686-x86.ro
 	$(TEST_OUT)/verified-backend/verify-float-i686-ops --i686-float-operations-object $(TEST_OUT)/verified-backend/float-ops-i686-x86-o2.ro
 	$(TEST_OUT)/verified-backend/verify-float-i686-ops --i686-float-operations-object $(TEST_OUT)/verified-backend/float-ops-i686-cxx-x86.ro
@@ -28888,7 +28888,7 @@ test-verified-sysv-sse-pair-return: $(RCC_TARGET) $(RCXX_TARGET) $(CXX_HOST_EXCE
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/verify-sysv-sse-pair \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/verify-sysv-sse-pair \
 		--sysv-sse-pair-aggregate-return-object \
 		$(TEST_OUT)/verified-backend/sysv-sse-pair-c-x64.ro \
@@ -29043,7 +29043,7 @@ test-verified-cxx-static-local-scalar: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUNTI
 		-Wl,--allow-multiple-definition -I$(INCDIR) -o \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/verify \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-cxx-static-local-scalar/verify \
 		--static-local-scalar-object \
@@ -29114,7 +29114,7 @@ else
 		$(TEST_OUT)/verified-cxx-static-local-scalar/tls-native-x64-host \
 		tests/verified_backend_static_local_tls_host.c \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/tls-native-x64.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-cxx-static-local-scalar/tls-native-x64-host
 endif
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
@@ -29138,21 +29138,21 @@ ifeq ($(OS),Windows_NT)
 		$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64-host \
 		tests/cxx_language_core_host.c \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(CC) $(CFLAGS) -Wl,--allow-multiple-definition -o \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64-o2-host \
 		tests/cxx_language_core_host.c \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64-o2.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 else
 	$(CC) $(CFLAGS) -Wl,--allow-multiple-definition -no-pie -o \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64-host \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(CC) $(CFLAGS) -Wl,--allow-multiple-definition -no-pie -o \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64-o2-host \
 		$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64-o2.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 endif
 	$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64-host
 	$(TEST_OUT)/verified-cxx-static-local-scalar/native-x64-o2-host
@@ -29210,7 +29210,7 @@ test-verified-cxx-static-local-aggregate: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RU
 	$(CC) $(CFLAGS) -Wl,--allow-multiple-definition -I$(INCDIR) -o \
 		$(TEST_OUT)/verified-cxx-static-local-aggregate/verify \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-cxx-static-local-aggregate/verify$(EXE_SUFFIX) \
 		--static-local-aggregate-object \
@@ -29241,7 +29241,7 @@ ifeq ($(OS),Windows_NT)
 		$(TEST_OUT)/verified-cxx-static-local-aggregate/native-x64-host \
 		tests/cxx_language_core_host.c \
 		$(TEST_OUT)/verified-cxx-static-local-aggregate/native-x64.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-cxx-static-local-aggregate/native-x64-host
 else
 	$(call CXX_POSIX_EXCEPTION_ENTRY_TEST,verified-cxx-static-local-aggregate,verified_backend_static_local_aggregate.cpp,,)
@@ -29277,7 +29277,7 @@ test-verified-cxx-dynamic-tls-aggregate: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUN
 	$(CC) $(CFLAGS) -Wl,--allow-multiple-definition -I$(INCDIR) -o \
 		$(TEST_OUT)/verified-cxx-dynamic-tls-aggregate/verify \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c \
-		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) \
+		$(SRCDIR)/utils.c $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) \
 		$(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-cxx-dynamic-tls-aggregate/verify \
 		--dynamic-tls-aggregate-object i686 \
@@ -29316,7 +29316,7 @@ else
 		$(TEST_OUT)/verified-cxx-dynamic-tls-aggregate/rcc-host \
 		tests/verified_backend_dynamic_tls_aggregate_host.c \
 		$(TEST_OUT)/verified-cxx-dynamic-tls-aggregate/rcc-x64.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME) \
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME) \
 		-lstdc++
 	$(TEST_OUT)/verified-cxx-dynamic-tls-aggregate/rcc-host
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
@@ -29329,7 +29329,7 @@ else
 		$(TEST_OUT)/verified-cxx-dynamic-tls-aggregate/rcc-o2-host \
 		tests/verified_backend_dynamic_tls_aggregate_host.c \
 		$(TEST_OUT)/verified-cxx-dynamic-tls-aggregate/rcc-x64-o2.o \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME) \
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME) \
 		-lstdc++
 	$(TEST_OUT)/verified-cxx-dynamic-tls-aggregate/rcc-o2-host
 endif
@@ -29743,7 +29743,7 @@ test-verified-backend: test-verified-cxx-static-local-aggregate
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-backend/verify-x64 \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-backend/verify-x64 \
 		--sysv-sse-aggregate-return-object \
 		$(TEST_OUT)/verified-backend/array-fallback.ro \
@@ -30106,7 +30106,7 @@ test-verified-switch-nested: $(RCC_TARGET) $(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_S
 	$(CC) $(CFLAGS) -I$(INCDIR) \
 		-o $(TEST_OUT)/verified-switch-nested/verify \
 		tests/verified_backend_test.c $(SRCDIR)/emit_ro.c $(SRCDIR)/utils.c \
-		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
+		$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64) $(CXX_STATIC_REFERENCE_GUARD_RUNTIME)
 	$(TEST_OUT)/verified-switch-nested/verify --switch-nested-case \
 		$(TEST_OUT)/verified-switch-nested/nested.ro
 	$(TEST_OUT)/verified-switch-nested/verify --switch-nested-case \
@@ -31334,7 +31334,7 @@ test-cxx-static-cast-constructor: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUNTIME)
 	$(CC) $(CFLAGS) -o $(TEST_OUT)/cxx-static-cast-constructor/rcc-x64-host \
 		tests/cxx_converting_constructor_run_test.c \
 		$(TEST_OUT)/cxx-static-cast-constructor/rcc-x64.o \
-		$(if $(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_HOST_EXCEPTION_RUNTIME))
+		$(if $(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64))
 	$(TEST_OUT)/cxx-static-cast-constructor/rcc-x64-host
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -O2 -S \
 		-o $(TEST_OUT)/cxx-static-cast-constructor/rcc-x64-o2.s \
@@ -31344,7 +31344,7 @@ test-cxx-static-cast-constructor: $(RCXX_TARGET) $(CXX_HOST_EXCEPTION_RUNTIME)
 	$(CC) $(CFLAGS) -o $(TEST_OUT)/cxx-static-cast-constructor/rcc-x64-o2-host \
 		tests/cxx_converting_constructor_run_test.c \
 		$(TEST_OUT)/cxx-static-cast-constructor/rcc-x64-o2.o \
-		$(if $(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_HOST_EXCEPTION_RUNTIME))
+		$(if $(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_WINDOWS_EXCEPTION_RUNTIME),$(CXX_HOST_EXCEPTION_RUNTIME) $(CXX_NEW_RUNTIME_FREESTANDING_X64))
 	$(TEST_OUT)/cxx-static-cast-constructor/rcc-x64-o2-host
 	$(call EXPECT_FAILURE,$(CXX) -std=c++20 -DTEST_INVALID_CLASS_TARGET_STATIC_CAST -fsyntax-only tests/cxx_converting_constructor.cpp,$(TEST_OUT)/cxx-static-cast-constructor/gcc-invalid.log)
 	$(GREP) -F -q "too many initializers" $(TEST_OUT)/cxx-static-cast-constructor/gcc-invalid.log
