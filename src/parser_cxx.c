@@ -16169,7 +16169,11 @@ static void parse_class_member(CxxClass* cls, AccessSpec current_access) {
         while (match(TOK_LBRACKET)) {
             int len = -1;
             Expr* bound_expression = NULL;
-            if (check(TOK_INT_LIT)) {
+            /* A bare literal is taken directly only when it closes the
+             * bracket; `4096 + 63` must reach the full constant-expression
+             * parser rather than stopping at its first token. */
+            if (check(TOK_INT_LIT) && parser.cur->next &&
+                parser.cur->next->type == TOK_RBRACKET) {
                 len = (int)advance()->value.int_val;
             } else if (!check(TOK_RBRACKET)) {
                 int64_t constant;
@@ -28233,9 +28237,23 @@ static CxxTemplate* substitute_class_member_function_template(
         copy->params = NULL;
     }
     if (member_template->constraint) {
+        /* A member template's constraint is re-evaluated at each use with the
+         * final arguments; a substitution failure here (a type requirement
+         * naming a member the class argument lacks) is an unsatisfied
+         * constraint, not a hard error.  Clone under suppression. */
+        int suppressed_before = g_suppressed_error_count;
+        bool suppress_before = g_suppress_errors;
+        g_suppress_errors = true;
         copy->constraint = cxx_template_clone_expr_with_values(
             class_template, member_template->constraint, arguments,
             argument_count, value_args, value_present);
+        g_suppress_errors = suppress_before;
+        if (g_suppressed_error_count != suppressed_before) {
+            /* Keep the unsubstituted constraint: dropping it would leave the
+             * member template unconstrained. */
+            g_suppressed_error_count = suppressed_before;
+            copy->constraint = member_template->constraint;
+        }
         copy->constraint_context = copy;
     }
     method->member_template = copy;
@@ -28360,9 +28378,24 @@ static CxxMethod* substitute_template_method(CxxTemplate* tmpl,
         tmpl, method->decl->func_noexcept_expr, arguments, argument_count,
         value_args, value_present);
     copy->vtable_index = method->vtable_index;
-    copy->constraint = cxx_template_clone_expr_with_values(
-        tmpl, method->constraint, arguments, argument_count,
-        value_args, value_present);
+    /* Substituting the class arguments into a member constraint can name a
+     * member the argument lacks (`typename __rcc_atomic_add_enabled<T>::
+     * enabled` with a non-integral T).  That is an unsatisfied constraint,
+     * decided by the satisfaction check below, not a hard error.  Clone
+     * under suppression and drop the probe's result on failure. */
+    {
+        int suppressed_before = g_suppressed_error_count;
+        bool suppress_before = g_suppress_errors;
+        g_suppress_errors = true;
+        copy->constraint = cxx_template_clone_expr_with_values(
+            tmpl, method->constraint, arguments, argument_count,
+            value_args, value_present);
+        g_suppress_errors = suppress_before;
+        if (g_suppressed_error_count != suppressed_before) {
+            g_suppressed_error_count = suppressed_before;
+            copy->constraint = NULL;
+        }
+    }
     copy->decl->func_cxx_constraint = method->constraint;
     copy->decl->func_cxx_constraint_context = method->constraint_context;
     copy->decl->func_cxx_constraint_unsatisfied = false;
