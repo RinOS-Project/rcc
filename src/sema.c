@@ -4473,6 +4473,18 @@ static int sema_cxx_conversion_result_rank(Type* source, Type* target) {
         !sema_pointee_qualification_preserved(source->base, target->base)) {
         return -1;
     }
+    /* [over.ics.rank]: a pointer to a derived class converts to a pointer
+     * to a different public base by a pointer conversion (rank 2), not an
+     * exact match, even though the types are otherwise compatible. */
+    if (source->kind == TYPE_PTR && target->kind == TYPE_PTR &&
+        !source->cxx_is_member_pointer && !target->cxx_is_member_pointer &&
+        source->base && target->base &&
+        (source->base->kind == TYPE_STRUCT || source->base->kind == TYPE_UNION) &&
+        (target->base->kind == TYPE_STRUCT || target->base->kind == TYPE_UNION) &&
+        source->base->cxx_class != target->base->cxx_class &&
+        sema_cxx_unique_public_base(source->base, target->base, NULL)) {
+        return 2;
+    }
     if (type_is_compatible(source, target) &&
         !(source->kind == TYPE_PTR && target->kind == TYPE_PTR &&
           source->cxx_is_member_pointer && target->cxx_is_member_pointer &&
@@ -16651,6 +16663,25 @@ static bool cxx_braced_array_list_sequence_relation(
     return true;
 }
 
+/* [over.ics.rank]: a pointer to a class is a better target than a pointer to
+ * void.  Given two (possibly reference) target types, returns 1 when the left
+ * pointee is a class and the right pointee is void, -1 for the reverse. */
+static int cxx_pointee_base_over_void_relation(Type* left, Type* right) {
+    Type* left_ptr = left;
+    Type* right_ptr = right;
+    if (!left || !right) return 0;
+    if (left_ptr->is_reference) left_ptr = left_ptr->base;
+    if (right_ptr->is_reference) right_ptr = right_ptr->base;
+    if (!left_ptr || !right_ptr) return 0;
+    if (left_ptr->kind != TYPE_PTR || right_ptr->kind != TYPE_PTR) return 0;
+    if (!left_ptr->base || !right_ptr->base) return 0;
+    if (left_ptr->base->kind == TYPE_STRUCT &&
+        right_ptr->base->kind == TYPE_VOID) return 1;
+    if (left_ptr->base->kind == TYPE_VOID &&
+        right_ptr->base->kind == TYPE_STRUCT) return -1;
+    return 0;
+}
+
 static int cxx_conversion_vector_relation(
     const int* left, const int* right, Type* const* left_targets,
     Type* const* right_targets, TypeMethod* const* left_methods,
@@ -16714,6 +16745,26 @@ static int cxx_conversion_vector_relation(
                 int relation = rcc_sema_cxx_user_conversion_target_relation(
                     left_methods[index], left_targets[index],
                     right_targets[index]);
+                if (relation > 0) left_better = true;
+                if (relation < 0) right_better = true;
+            }
+            else if ((!left_methods || !left_methods[index]) &&
+                     (!right_methods || !right_methods[index]) && left_targets &&
+                     right_targets && left_targets[index] &&
+                     right_targets[index]) {
+                /* Template-free candidates may record no conversion method.
+                 * Both targets come from the same class-pointer conversion,
+                 * so the pointee rule orders a base pointer above void*. */
+                int relation = cxx_pointee_base_over_void_relation(
+                    left_targets[index], right_targets[index]);
+                /* A conversion result is a prvalue, so an rvalue reference
+                 * target binds better than an lvalue reference target. */
+                if (relation == 0 && left_targets[index]->is_reference &&
+                    right_targets[index]->is_reference &&
+                    left_targets[index]->is_rvalue_reference !=
+                        right_targets[index]->is_rvalue_reference) {
+                    relation = left_targets[index]->is_rvalue_reference ? 1 : -1;
+                }
                 if (relation > 0) left_better = true;
                 if (relation < 0) right_better = true;
             }
@@ -17067,6 +17118,16 @@ int rcc_sema_cxx_user_conversion_target_relation(
             rcc_sema_cxx_pointer_to_bool_target_relation(
                 conversion_method->return_type, left_target, right_target);
         if (pointer_bool_relation != 0) return pointer_bool_relation;
+    }
+    if (left_rank == right_rank) {
+        int pointee_relation =
+            cxx_pointee_base_over_void_relation(left_target, right_target);
+        if (pointee_relation != 0) return pointee_relation;
+    }
+    if (left_rank == right_rank) {
+        int pointee_relation =
+            cxx_pointee_base_over_void_relation(left_target, right_target);
+        if (pointee_relation != 0) return pointee_relation;
     }
     return cxx_conversion_vector_relation(
         left_ranks, right_ranks, left_targets, right_targets,
@@ -17948,7 +18009,7 @@ static bool sema_cxx_default_member_constant(Type* field_type,
           field_type->kind == TYPE_ENUM || field_type->kind == TYPE_PTR ||
           field_type->kind == TYPE_NULLPTR) ||
         field_type->size <= 0 ||
-        (g_opts.target_arch == ARCH_X86 && field_type->size > 4) ||
+        (g_opts.target_arch == ARCH_X86 && field_type->size > 8) ||
         (g_opts.target_arch == ARCH_X64 && field_type->size > 8)) {
         return false;
     }
