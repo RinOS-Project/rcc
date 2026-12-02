@@ -6381,7 +6381,8 @@ else
 endif
 	@echo "C++ default-constructor destructor lifetime tests completed"
 
-test-cxx-member-lifetime: $(RCXX_TARGET)
+test-cxx-member-lifetime: $(RCXX_TARGET) \
+	$(CXX_NEW_RUNTIME_FREESTANDING_I686) $(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(call MKDIR_P,$(TEST_OUT)/cxx-member-lifetime)
 ifeq ($(OS),Windows_NT)
 	$(call CXX_WINDOWS_MAIN,cxx-member-lifetime,test,cxx_member_lifetime.cpp)
@@ -6396,7 +6397,8 @@ else
 	gcc -m32 -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-member-lifetime/x86 \
 		$(TEST_OUT)/cxx-member-lifetime/start-x86.o \
-		$(TEST_OUT)/cxx-member-lifetime/x86.o
+		$(TEST_OUT)/cxx-member-lifetime/x86.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_I686)
 	$(TEST_OUT)/cxx-member-lifetime/x86
 	$(RCXX_TARGET) --target x86_64-unknown-rinos -std=c++20 -S \
 		-o $(TEST_OUT)/cxx-member-lifetime/x64.s \
@@ -6409,7 +6411,8 @@ else
 	gcc -nostdlib -static -no-pie -Wl,--entry=_start \
 		-o $(TEST_OUT)/cxx-member-lifetime/x64 \
 		$(TEST_OUT)/cxx-member-lifetime/start-x64.o \
-		$(TEST_OUT)/cxx-member-lifetime/x64.o
+		$(TEST_OUT)/cxx-member-lifetime/x64.o \
+		$(CXX_NEW_RUNTIME_FREESTANDING_X64)
 	$(TEST_OUT)/cxx-member-lifetime/x64
 endif
 	@echo "C++ nested member construction and destruction tests completed"
