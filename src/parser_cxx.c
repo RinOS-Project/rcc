@@ -26098,6 +26098,11 @@ static bool cxx_grow_dependent_class_argument_state(
     int64_t** values, bool** value_present, Expr*** value_expressions,
     bool** pack_expansions);
 
+/* Depth of active decltype parameter rebinding.  A parameter whose own type
+ * is a dependent decltype re-enters the rebinding; nested entries must not
+ * rebind again, or the substitution recurses forever. */
+static int decltype_rebind_depth;
+
 static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                                       Type** arguments, int argument_count,
                                       const int64_t* value_args,
@@ -26152,9 +26157,10 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
          * declared types for the resolution and evaluation below. */
         bool bound_parameters = false;
         if (context->kind == TMPL_FUNCTION && context->func_def &&
-            context->func_def->func_params) {
+            context->func_def->func_params && decltype_rebind_depth == 0) {
             DeclList* substituted_parameters = NULL;
             DeclList** tail = &substituted_parameters;
+            ++decltype_rebind_depth;
             for (DeclList* item = context->func_def->func_params;
                  item; item = item->next) {
                 Decl* parameter = item->decl;
@@ -26175,6 +26181,7 @@ static Type* substitute_template_type(CxxTemplate* tmpl, Type* type,
                 *tail = entry;
                 tail = &entry->next;
             }
+            --decltype_rebind_depth;
             if (substituted_parameters) {
                 rcc_parser_cxx_begin_function_parameters(
                     substituted_parameters);
