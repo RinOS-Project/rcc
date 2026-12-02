@@ -4737,8 +4737,22 @@ static char* cxx_mangle_function_template(Decl* func, CxxNamespace* ns,
     if ((encode_member_signature || !tmpl->member_method) &&
         tmpl->kind == TMPL_FUNCTION && tmpl->func_def &&
         tmpl->func_def->type) {
+        Type* pattern_return = tmpl->func_def->type->ret_type;
+        Type* instance_return = func && func->type
+            ? func->type->ret_type : NULL;
+        /* A dependent member alias return type (`Owner<T>::Ptr<long>`)
+         * has no template-parameter encoding of its own.  Once the
+         * instance is substituted, its concrete return type is the one
+         * the ABI names. */
+        if (pattern_return && instance_return &&
+            (pattern_return->cxx_dependent_member_name ||
+             pattern_return->cxx_dependent_alias_template) &&
+            pattern_return->cxx_template_param_index < 0 &&
+            !instance_return->cxx_dependent) {
+            pattern_return = instance_return;
+        }
         cxx_mangle_template_type_append(
-            buf, &pos, tmpl->func_def->type->ret_type, tmpl,
+            buf, &pos, pattern_return, tmpl,
             &member_mangle_context);
     }
     {
